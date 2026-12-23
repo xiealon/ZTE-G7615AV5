@@ -2,7 +2,7 @@
 /*
  * RoomPON in the zte_oem zmeshd-ir module (formerly the zte-roompond
  * daemon): master side of RoomPON, the ZTE FTTR master/slave protocol
- * over IP, so that stock ZTE FTTR slaves (G1615 and family) behind a ZWRT
+ * over IP, so that stock ZTE FTTR slaves (G1615 and family) behind a ImmortalWrt
  * FTTR master register and can be managed as behind a stock ZTE master.
  *
  * Stock-derived (evidence in g1615-stock-slave-review.md):

@@ -32,7 +32,7 @@ function validIPv4(ip) {
 		s.split('.').every(function(o) { return Number(o) <= 255; });
 }
 
-/* Web UI of a slave: LuCI on ZWRT, / on stock firmware; '' when unknown */
+/* Web UI of a slave: LuCI on ImmortalWrt, / on stock firmware; '' when unknown */
 function onuWebUrl(o) {
 	var w = (o && o.web) || {};
 	if (!validIPv4(w.ip))

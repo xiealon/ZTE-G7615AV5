@@ -21,7 +21,7 @@
  * Self-contained ZTE ZX279133 / ZX279132 NPU flow telemetry UAPI subset and
  * FlowProxy v4 WB-cached tmpfs shared-memory contract (FPSM v4 + FPAB v1).
  * Keeps luci-app-flowproxy 100% decoupled from package/zte/ internal sources
- * (ZWRT 7-package boundary) while locking binary ABI sizes via _Static_assert.
+ * (ImmortalWrt 7-package boundary) while locking binary ABI sizes via _Static_assert.
  */
 
 #define FP_NPU_CTL_DEV_PATH		"/dev/zx279133-ctl"

@@ -237,7 +237,7 @@ TARGET_DEVICES += vendor_modelname
 ## 四、用户态软件包、内核补丁归口与 `ZFP V4.0` 指令槽全生命周期规范
 
 1. **用户态 7 包 × 9 独立原生 ELF 解耦架构边界**：
-   - 主线已将用户态拆分为 `zte-core`（`libztecore.a` SDK + 无 `libm` 纯 `execv` 兼容壳 + `zwrt-ppu-selftest`）、`zte-client-limits`、`zte-wan-ports`、`npu-qos`、`sqm-npu-policy`（`sqm-npu-autorate` 守护与 5 编译单元 `sqm-npu-ctl` 分离）、`zte-pon-tools`（`zte-pond`、`zte-ponctl`、`zte-pon-calibrate` 三进程分离）、`zte-fwslot`。
+   - 主线已将用户态拆分为 `zte-core`（`libztecore.a` SDK + 无 `libm` 纯 `execv` 兼容壳 + `immortalwrt-ppu-selftest`）、`zte-client-limits`、`zte-wan-ports`、`npu-qos`、`sqm-npu-policy`（`sqm-npu-autorate` 守护与 5 编译单元 `sqm-npu-ctl` 分离）、`zte-pon-tools`（`zte-pond`、`zte-ponctl`、`zte-pon-calibrate` 三进程分离）、`zte-fwslot`。
    - 修改对应功能时请直接在所属独立包内开发，**严禁跨包 `$(CP)` 拷贝源码或把业务代码重新塞回 `zte-core`**；热路径短命令与常驻守护（`zte-wan-ports`、`zte-client-limits`、`npu-qos`、`sqm-npu-autorate`、`zte-fwslot`）严禁引入 `libm` 等不必要的大型外部动态库依赖；硬件专属包严禁设 `DEFAULT:=y`。
 2. **多厂商 2.5G PHY 与 PON SerDes HAL 扩展规范**：
    - 新增伴随桥或直连 2.5G PHY 适配应优先复用标准 Linux `phylib/phylink`（在 `mutex_lock(&phydev->lock)` 保护下访问），或在 `zx279201.c` 的 OUI 分发表中按芯片 ID 隔离扩展；`zx279133-ge.c` 内置模拟影子寄存器须受 `zx279133_is_internal_ge_phy()` OUI 守卫保护，严禁在公共路径无条件裸写单一厂商私有 MMD 寄存器；
@@ -304,16 +304,16 @@ make package/zte/zte-core/{clean,compile} package/zte/zte-pon-tools/{clean,compi
 git status
 ```
 
-### 6.2 实机 `zwrt-ppu-selftest` 必跑自检（有真机 PR 必附）
+### 6.2 实机 `immortalwrt-ppu-selftest` 必跑自检（有真机 PR 必附）
 
 将编译产出的 `*-initramfs.itb`（通过 U-Boot TFTP 内存引导）或 `*-squashfs-sysupgrade.bin` 在真机启动后，SSH 登录执行内置的一站式硬件加速自检工具：
 
 ```bash
 # 完整执行 9 大 ZFP 加速域自检（含流表/BMU 零泄漏探测、槽位销毁 IDLE 校验与 zfp-sqm 无损热切换自检）
-zwrt-ppu-selftest --all
+immortalwrt-ppu-selftest --all
 
 # 导出结构化单行 JSON 汇总（贴入 PR 描述；与 --all 组合获取全量探测结果）
-zwrt-ppu-selftest --all --json
+immortalwrt-ppu-selftest --all --json
 ```
 
 确认输出中 **`FAIL=0`**（本机不存在的硬件如非 PON 机型的 `zfp-omci`、无 Wi-Fi 机型的 `0-WOE`、无 USB 机型的 `zfp-usb` 会自动校验 `100% IDLE` 零槽占用或标记 `SKIP`）。
@@ -348,6 +348,6 @@ Commit 标题建议采用清晰模块前缀，例如：
 
 ### 实机验证输出（请粘贴代码块）
 1. `cat /etc/os-release` 与 `cat /proc/mtd`：
-2. `zwrt-ppu-selftest --all` 与 `zwrt-ppu-selftest --all --json` 输出：
+2. `immortalwrt-ppu-selftest --all` 与 `immortalwrt-ppu-selftest --all --json` 输出：
 3. （PON / Wi-Fi 机型选附）`zte-ponctl status`、`zte-ponctl ddm` 或 `/sys/kernel/debug/zx279133-wifi/status`：
 ```

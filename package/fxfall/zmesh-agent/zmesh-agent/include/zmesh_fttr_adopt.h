@@ -5,7 +5,7 @@
  *
  * Gate hierarchy before touching br-lan / dhcp / IP:
  *   L0 (Yield): Local node must NOT be active Mesh Controller or active FTTR Master.
- *   L1 (OMCI):  /var/run/zte-pond.sock STATUS -> olt_equipment_id starts with "ZWRT-FTTR"
+ *   L1 (OMCI):  /var/run/zte-pond.sock STATUS -> olt_equipment_id starts with "ImmortalWrt-FTTR"
  *               AND authentication_status is 1 or null (same rule as the zte-pond
  *               AUTH_STATUS hotplug variable)
  *               AND DATAPATH -> service_ready == true (implies O5).
@@ -133,7 +133,7 @@ bool zmesh_fttr_cascade_enabled(const struct zmesh_fttr_adopt_ctx *fc);
 
 /*
  * Keep npu_pon.l2br_gpon_untagged in line with /tmp/zte-pon-fttr.state once
- * `pon` is bridged: Y only for fttr_ready + AUTH_STATUS=1 + ZWRT-FTTR*, N for
+ * `pon` is bridged: Y only for fttr_ready + AUTH_STATUS=1 + ImmortalWrt-FTTR*, N for
  * any other recorded state. No state file or no bridged pon: unchanged.
  * Returns 'Y', 'N' or 0 when nothing was decided.
  */

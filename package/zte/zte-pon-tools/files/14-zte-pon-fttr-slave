@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Kept config of a unit that is already an adopted ZWRT FTTR slave: earlier
-# firmware reported the FTTR LOID to any OLT calling itself ZWRT-FTTR, now
+# Kept config of a unit that is already an adopted ImmortalWrt FTTR slave: earlier
+# firmware reported the FTTR LOID to any OLT calling itself ImmortalWrt-FTTR, now
 # pon.main.fttr_slave decides. zmesh-agent sets it when it adopts a unit; do
 # the same here for one adopted before the option existed. A value that is
 # set, also '0', is left alone.

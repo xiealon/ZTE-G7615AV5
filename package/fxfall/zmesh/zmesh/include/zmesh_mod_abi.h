@@ -26,7 +26,7 @@ extern "C" {
  * pointer and peer_admitted. Modules built against v1 are refused by
  * validate_desc().
  *
- * v3 (ZWRT-Mod): appended to v2, whose members keep their offsets:
+ * v3 (ImmortalWrt-Mod): appended to v2, whose members keep their offsets:
  * zmesh_mod_host_api run_dir, conf_gen, mgmt_only, fttr_master,
  * mesh_enabled and drop_client; zmesh_proto_ops ipc_call, fill_pollfds and
  * on_pollfds. v2 modules are refused too: zmeshd reads the v3 ops out of

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * backend_zwrt.c — Native ZWRT OpenWrt 25.12 (mac80211 / mt76 / UCI / ubus) backend.
+ * backend_zwrt.c — Native ImmortalWrt OpenWrt 25.12 (mac80211 / mt76 / UCI / ubus) backend.
  *
  * Strictly POSIX C11, -Wall -Wextra -Werror, -Wframe-larger-than=1536,
  * zero external libraries, zero floating-point math, zero shell injection.
@@ -369,13 +369,13 @@ static zmesh_err_t zwrt_probe_radios(struct zmesh_radio_ir *radios, size_t max_r
 	*count_out = out_n;
 
 	if (vendor_out && vendor_sz > 0U)
-		(void)snprintf(vendor_out, vendor_sz, "ZWRT");
+		(void)snprintf(vendor_out, vendor_sz, "ImmortalWrt");
 	if (model_out && model_sz > 0U) {
 		build_path(path, sizeof(path), "/tmp/sysinfo/model");
 		if (read_small_file(path, model_buf, sizeof(model_buf)))
 			(void)snprintf(model_out, model_sz, "%.47s", model_buf);
 		else
-			(void)snprintf(model_out, model_sz, "ZWRT-Router");
+			(void)snprintf(model_out, model_sz, "ImmortalWrt-Router");
 	}
 	return (out_n > 0U) ? ZMESH_OK : ZMESH_ERR_NOENT;
 }
@@ -1769,7 +1769,7 @@ static zmesh_err_t zwrt_sync_neighbors(const struct zmesh_nr_entry_ir *entries,
 
 static const struct zmesh_agent_backend_ops g_zwrt_ops = {
 	.id              = "zwrt",
-	.name            = "ZWRT OpenWrt 25.12 (mac80211/mt76)",
+	.name            = "ImmortalWrt OpenWrt 25.12 (mac80211/mt76)",
 	.probe_radio     = zwrt_probe_radio,
 	.apply_intent    = zwrt_apply_intent,
 	.send_btm        = zwrt_send_btm,

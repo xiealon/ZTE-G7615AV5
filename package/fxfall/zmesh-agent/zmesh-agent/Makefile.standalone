@@ -97,12 +97,12 @@ test:
 		$(QWRT_SRCS) tests/test_qwrt_e2e.c \
 		-o $(BUILD_DIR)/tests/test_qwrt_e2e_nowsc
 	$(BUILD_DIR)/tests/test_qwrt_e2e_nowsc
-	# 7. ZWRT OpenWrt 25.12 backend + FTTR Scheme A 3-layer counter-proof suite
+	# 7. ImmortalWrt OpenWrt 25.12 backend + FTTR Scheme A 3-layer counter-proof suite
 	$(CC) $(BASE_CFLAGS) -DZMESH_AGENT_MOD_ZWRT $(SAN_FLAGS) \
 		$(ZWRT_SRCS) tests/test_zwrt_fttr.c \
 		-o $(BUILD_DIR)/tests/test_zwrt_fttr
 	$(BUILD_DIR)/tests/test_zwrt_fttr
-	# 8. ZWRT Wi-Fi clients: iw station dump in the daemon, radio netdev names
+	# 8. ImmortalWrt Wi-Fi clients: iw station dump in the daemon, radio netdev names
 	$(CC) $(BASE_CFLAGS) -DZMESH_AGENT_MOD_ZWRT $(SAN_FLAGS) \
 		$(BASE_SRCS) tests/test_zwrt_stas.c \
 		-o $(BUILD_DIR)/tests/test_zwrt_stas

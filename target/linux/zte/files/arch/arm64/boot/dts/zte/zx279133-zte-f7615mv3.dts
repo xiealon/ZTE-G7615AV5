@@ -44,7 +44,7 @@
  *              by zte-wlan-caldata).
  *  - Unadapted / pending live verification:
  *              * VoIP POTS SLIC (ssp0 rohm,dh2228fv + tdm0): no open-source
- *                driver in ZWRT; omitted cleanly.
+ *                driver in ImmortalWrt; omitted cleanly.
  *              * Front-panel LEDs / buttons: Power (gpio0.1), WLAN (gpio0.2),
  *                LOS (gpio0.5, red), USB-2 (gpio0.6), USB-1 (gpio0.13),
  *                PON (gpio1.7), and WPS (gpio1.13) LEDs (all active-low) are
@@ -358,7 +358,7 @@
 			};
 
 			/*
-			 * ZWRT standard 256 MiB 133s retention layout: preserves
+			 * ImmortalWrt standard 256 MiB 133s retention layout: preserves
 			 * all 23 MiB OEM factory/boot/BOSA/WLAN calibration
 			 * partitions (0x00000000..0x01700000) and the trailing
 			 * 1 MiB SPI-NAND BBT region (0x0ff00000..0x10000000)

@@ -31,10 +31,10 @@ endef
 define Package/zmesh-agent/config
 	if PACKAGE_zmesh-agent
 	config ZMESH_AGENT_MOD_ZWRT
-		bool "Include native ZWRT OpenWrt 25.12 (mac80211/mt76) backend & FTTR adopt"
+		bool "Include native ImmortalWrt OpenWrt 25.12 (mac80211/mt76) backend & FTTR adopt"
 		default y
 		help
-		  Enables the native ZWRT OpenWrt 25.12 backend (mac80211/mt76/UCI/ubus)
+		  Enables the native ImmortalWrt OpenWrt 25.12 backend (mac80211/mt76/UCI/ubus)
 		  and FTTR Sub-ONT 3-layer zero-false-positive auto-adoption (Scheme A).
 
 	config ZMESH_AGENT_MOD_QWRT

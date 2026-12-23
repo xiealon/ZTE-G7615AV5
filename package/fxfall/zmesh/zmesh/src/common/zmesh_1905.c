@@ -1710,7 +1710,7 @@ zmesh_err_t zmesh_wsc_parse_m1_tlv(const uint8_t *wsc_val, size_t wsc_len,
  * RF Bands @rf_bands. Every call draws a fresh Registrar DH key pair,
  * nonce and IV, so several M2s answering the same M1 each verify on
  * their own against it. Uses sess->scratch; m2 must not overlap it.
- * @manufacturer: Manufacturer attribute, NULL or "" for "ZWRT".
+ * @manufacturer: Manufacturer attribute, NULL or "" for "ImmortalWrt".
  */
 static zmesh_err_t wsc_build_m2_attrs(struct zmesh_wsc_session *sess,
 				      const uint8_t ruid[6],
@@ -1738,7 +1738,7 @@ static zmesh_err_t wsc_build_m2_attrs(struct zmesh_wsc_session *sess,
 	if (!sess || !sess->active || !ruid || !intent || !m2 || !m2_len)
 		return ZMESH_ERR_INVAL;
 	if (!manufacturer || manufacturer[0] == '\0')
-		manufacturer = "ZWRT";
+		manufacturer = "ImmortalWrt";
 	mlen = strnlen(manufacturer, 64U);	/* WSC Manufacturer: at most 64 bytes */
 
 	/* Generate Registrar DH keypair + nonce, derive AuthKey & KeyWrapKey */
@@ -1835,11 +1835,11 @@ static zmesh_err_t wsc_build_m2_attrs(struct zmesh_wsc_session *sess,
 	    !wsc_put_u8(m2, m2_cap, &m2_off, WSC_ATTR_CONN_TYPE_FLAGS, 0x01U) ||
 	    !wsc_put_u16(m2, m2_cap, &m2_off, WSC_ATTR_CONFIG_METHODS, 0x0108U) ||
 	    !wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_MANUFACTURER, manufacturer, (uint16_t)mlen) ||
-	    !wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_MODEL_NAME, "ZWRT", 4U) ||
+	    !wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_MODEL_NAME, "ImmortalWrt", 4U) ||
 	    !wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_MODEL_NUMBER, "1.0", 3U) ||
 	    !wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_SERIAL_NUMBER, "ZWRT0001", 8U) ||
 	    !wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_PRIM_DEV_TYPE, prim_dev, sizeof(prim_dev)) ||
-	    !wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_DEVICE_NAME, "ZWRT-Controller", 15U) ||
+	    !wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_DEVICE_NAME, "ImmortalWrt-Controller", 15U) ||
 	    !wsc_put_u8(m2, m2_cap, &m2_off, WSC_ATTR_RF_BANDS, rf_bands) ||
 	    !wsc_put_u16(m2, m2_cap, &m2_off, WSC_ATTR_ASSOC_STATE, 0x0000U) ||
 	    !wsc_put_u16(m2, m2_cap, &m2_off, WSC_ATTR_CONFIG_ERROR, 0x0000U) ||

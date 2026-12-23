@@ -9,8 +9,8 @@
  * the same name that has no uplink.
  *
  * The default name is the one a freshly flashed unit gets
- * (wifi-scripts mac80211.uc): board.json wlan.defaults, else ZWRT-<BAND>
- * of the radio's band (ZWRT-2G, ZWRT-5G, ZWRT-6G).
+ * (wifi-scripts mac80211.uc): board.json wlan.defaults, else ImmortalWrt-<BAND>
+ * of the radio's band (ImmortalWrt-2G, ImmortalWrt-5G, ImmortalWrt-6G).
  *
  * Encryption and key are never weakened. With --keep-from <dir>, the
  * encryption and key of each LAN AP are taken from <dir>/wireless (the

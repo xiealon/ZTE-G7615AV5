@@ -74,7 +74,7 @@
  *  - Keys:     3 active-low GPIO keys per OEM DTB `keys` node: restore=
  *              gpio0.0 (p0-0), wps=gpio1.7 (p1-8), ledctl=gpio2.3 (p2-6).
  *              OEM services them through its private "zxic,gpio-keys"
- *              driver (verification only); ZWRT uses standard gpio-keys so
+ *              driver (verification only); ImmortalWrt uses standard gpio-keys so
  *              procd's /etc/rc.button/reset and WPS hotplug work.
  * Deliberately NOT described (unmeasured, do not guess GPIOs):
  *  - BOSA txp-gpios / pad-cfg, VoIP SLIC.

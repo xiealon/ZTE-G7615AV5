@@ -5,7 +5,7 @@
  *
  * The OMCI rules (MEs, attributes, what counts as "not supported", the order
  * of the checks, revoking an unacknowledged success) follow Heroicus
- * ZWRT-G100S-17N3 zwrt-olt omci.rs / daemon.rs (GPL-2.0-only), written anew
+ * ImmortalWrt-G100S-17N3 zwrt-olt omci.rs / daemon.rs (GPL-2.0-only), written anew
  * in C. One difference on purpose: the Rust code wants zeros in every byte
  * a GET reply does not use, here those bytes are ignored and LOID / password
  * padding is normalised (see fttr_loid_parse_get() and
@@ -119,7 +119,7 @@ const char *fttr_loid_parse_cfg(struct fttr_cfg *cfg, const struct fttr_loid_opt
 	}
 
 	if (cfg->loid_profile == FTTR_LOID_PROFILE_CT_FTTR) {
-		/* Every ZWRT and stock CT slave reports the same LOID, so a
+		/* Every ImmortalWrt and stock CT slave reports the same LOID, so a
 		 * duplicate check would admit only one of them.
 		 */
 		cfg->loid_dup_check = false;

@@ -3,7 +3,7 @@
  * Device Tree for ZTE ZXHN F7615MV30 (China Mobile FTTH Wi-Fi 6 gateway, vid=83)
  *
  * Every fact below marked [VERIFIED] was read live from the OEM shell or
- * from ZWRT initramfs / SPI-NAND boots on 2026-12-14.
+ * from ImmortalWrt initramfs / SPI-NAND boots on 2026-12-14.
  * Items marked [Candidate] are inherited from the sibling F7615UV3b (vid=63)
  * and still need confirmation on this board.
  *
@@ -20,7 +20,7 @@
  *            usercfg 8M / middle 6M -- all kept read-only below.
  *            NOTE: MV30 firmware keeps root in JFFS2 on mtd13 (rootfs2,
  *            0x04440000, 0x22c0000) and uses kernel1/kernel2/osgi1/osgi2/
- *            plugin_data; it has NO 1 MiB bbt_reserved partition. ZWRT
+ *            plugin_data; it has NO 1 MiB bbt_reserved partition. ImmortalWrt
  *            reclaims 0x01700000..0x10000000 into bare-FIT kernel + UBI.
  * [VERIFIED] 2.5G: Realtek 2.5G PHY at MDIO0 PHY1 (PHY ID 0x001CC849) attached
  *            directly to SoC XMAC0/UNI SerDes -> ARCHITECTURE A (same wiring
@@ -63,11 +63,11 @@
  *            partitions, kernel1@0x1700000/kernel2@0x3f00000 40M each).
  *            zxboot searches 0x99999999 FIT header in kernel1/kernel2.
  *            U-Boot has no `iminfo` command. FIT config name (conf@<id>)
- *            is NOT needed: ZWRT adapts this board with the nand-ubi base
+ *            is NOT needed: ImmortalWrt adapts this board with the nand-ubi base
  *            (DEVICE_DTS_CONFIG=config-1), not zxboot-ubi.
  * [VERIFIED] 2.5G PHY ID via U-Boot `mii read 1 2/3` = 0x001CC849 (Realtek).
  *            U-Boot i2c bus 1 = i2c@14f04000 (matches SoC I2C1 optical bus).
- * [VERIFIED-LIVE 2026-12-14 ZWRT initramfs r0-78e5fc46 booted via U-Boot
+ * [VERIFIED-LIVE 2026-12-14 ImmortalWrt initramfs r0-78e5fc46 booted via U-Boot
  *            tftpboot + bootm 0x88000000#config-1 (FIT hashes OK; PSCI dual
  *            core up; flash untouched)]:
  *            - board_name = zte,f7615mv30 (matches SUPPORTED_DEVICES).
@@ -81,13 +81,13 @@
  *            - Wi-Fi: mt7915e binds both PCIe EPs [14c3:7906 / 14c3:790a],
  *              WM/WA firmware OK, ZTE WOE 0-CPU offload armed (band0/band1
  *              token windows, reorder=1); zte-wlan-caldata extracts the 4K
- *              EEPROM from wlan JFFS2 (id=0x7916); phy0-ap0 "ZWRT-2G" HE40
- *              and phy1-ap0 "ZWRT-5G" HE160 both Master on MT7916AN.
+ *              EEPROM from wlan JFFS2 (id=0x7916); phy0-ap0 "ImmortalWrt-2G" HE40
+ *              and phy1-ap0 "ImmortalWrt-5G" HE160 both Master on MT7916AN.
  *            - LEDs: green:lan1..lan4 registered; lan2 lights on link
  *              (netdev trigger) -- gpio4.2..4.5 mapping live-confirmed.
  *            - Reserved memory: secmon@9ff70000 / WOE@93000000
  *              nomap-reserved as declared.
- *            - zwrt-ppu-selftest --all: PASS=9 FAIL=0 SKIP=0 (zfp reports
+ *            - immortalwrt-ppu-selftest --all: PASS=9 FAIL=0 SKIP=0 (zfp reports
  *              usb=skip / profile usb=0, yet both physical sockets do
  *              enumerate devices -- see the USB note above).
  * [VERIFIED] front-panel silk-screen mapping for lan2..lan4 verified by
@@ -210,7 +210,7 @@
 	 * on 2026-12-14 in two independent ways:
 	 *  1) OEM debugfs: /sys/kernel/debug/gpio exposes five 16-line chips
 	 *     (chip0 GPIOs 0-15 @0x10d10000, chip1 16-31 @0x10d10040, ...),
-	 *     matching ZWRT's ngpios = <16> per &gpioN. OEM ledkey board table
+	 *     matching ImmortalWrt's ngpios = <16> per &gpioN. OEM ledkey board table
 	 *     lists WLAN_SW = gpio30 (= chip1 line 14) and KEY_RESTORE = gpio0
 	 *     (= chip0 line 0).
 	 *  2) Live poll of the GPIO input registers under OEM firmware
@@ -222,7 +222,7 @@
 	 * OEM KeyIDMap (0x10101/0x10102 -> internal index 16/17) is NOT a GPIO
 	 * number, so neither could be inherited from the sibling board. OEM
 	 * services the keys through its private /dev/ledkey_m driver
-	 * (zxic,gpio-keys is an empty stub); ZWRT uses standard gpio-keys. */
+	 * (zxic,gpio-keys is an empty stub); ImmortalWrt uses standard gpio-keys. */
 	keys {
 		compatible = "gpio-keys";
 

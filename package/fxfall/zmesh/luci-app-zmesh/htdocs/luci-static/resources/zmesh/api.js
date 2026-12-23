@@ -342,8 +342,8 @@ function formatHostUrl(ip, path) {
 	return '';
 }
 
-/* Web UI path of a node: LuCI on OpenWrt/ZWRT nodes, / on stock firmware
- * (an FTTR slave known only from OMCI is stock unless zte-fttrd saw ZWRT)
+/* Web UI path of a node: LuCI on OpenWrt/ImmortalWrt nodes, / on stock firmware
+ * (an FTTR slave known only from OMCI is stock unless zte-fttrd saw ImmortalWrt)
  */
 function nodeWebPath(node) {
 	var n = node || {};

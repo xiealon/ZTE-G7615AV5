@@ -90,14 +90,14 @@ if [ "$(zget fttr_slave)" = "1" ]; then
 	uci set zmesh.global.role='agent'
 fi
 
-# Wi-Fi profile. The legacy untouched profile (SSID ZWRT, no key) must not be
-# copied: zmesh would take it as configured and put an open "ZWRT" on the
+# Wi-Fi profile. The legacy untouched profile (SSID ImmortalWrt, no key) must not be
+# copied: zmesh would take it as configured and put an open "ImmortalWrt" on the
 # user's APs. Leave the zmesh default instead, so the controller imports the
 # user's own Wi-Fi on its first start.
 old_key="$(zget key)"
 [ -n "$old_key" ] || old_key="$(zget passphrase)"
 old_ssid="$(zget ssid)"
-if [ -n "$old_key" ] || { [ -n "$old_ssid" ] && [ "$old_ssid" != "ZWRT" ]; }; then
+if [ -n "$old_key" ] || { [ -n "$old_ssid" ] && [ "$old_ssid" != "ImmortalWrt" ]; }; then
 	copy ssid
 	uci set "zmesh.global.passphrase=${old_key}"
 	uci -q delete zmesh.global.key
@@ -109,9 +109,9 @@ elif [ "$(uci -q get zmesh.global.enabled)" = "1" ] &&
 	# Enabled controller without a profile: import the user's Wi-Fi on start
 	uci set zmesh.global.import_local_wifi='1'
 fi
-[ -n "$(zget guest_ssid)" ] && [ "$(zget guest_ssid)" != "ZWRT-Guest" ] && copy guest_ssid
+[ -n "$(zget guest_ssid)" ] && [ "$(zget guest_ssid)" != "ImmortalWrt-Guest" ] && copy guest_ssid
 copy guest_key
-[ -n "$(zget iot_ssid)" ] && [ "$(zget iot_ssid)" != "ZWRT-IoT" ] && copy iot_ssid
+[ -n "$(zget iot_ssid)" ] && [ "$(zget iot_ssid)" != "ImmortalWrt-IoT" ] && copy iot_ssid
 copy iot_key
 if [ -n "$(zget acl_mac)" ]; then
 	uci -q delete zmesh.global.acl_mac

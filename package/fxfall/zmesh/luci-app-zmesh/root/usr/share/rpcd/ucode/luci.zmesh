@@ -757,7 +757,7 @@ function read_dhcp_arp_maps() {
  * Web address of the FTTR slaves of a zte-fttrd master.
  *
  * zmeshd may not know a slave (not running, or the slave has not joined
- * yet); the OMCI row then has only the ONU data of zte.fttr status. A ZWRT
+ * yet); the OMCI row then has only the ONU data of zte.fttr status. A ImmortalWrt
  * slave reports its PON MAC (mgmt_mac); its br-lan defaults to LA(PON MAC +
  * 8) (zte-pon-tools 12-zte-pon-mac) and its LAN DHCP client-id is the
  * DUID-LL of the PON MAC (13_zte-dhcp-duid-ll). Order: LAN address by that
@@ -2373,7 +2373,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 
 				const web = fttr_onu_web(o, fttr_maps, fttr_mg);
 				const omac_lc = lc(trim('' + (o.mac || '')));
-				/* A ZWRT slave's agent uses its br-lan MAC as AL MAC */
+				/* A ImmortalWrt slave's agent uses its br-lan MAC as AL MAC */
 				const brmac = (o.zwrt === true || o.zwrt === 1) ? fttr_mac_la_add(o.mgmt_mac, 8) : '';
 				const matched = mesh_by_sn[sn_lc] || (length(omac_lc) >= 12 ? mesh_by_mac[omac_lc] : null) ||
 					(length(web.lan_mac) ? mesh_by_mac[web.lan_mac] : null) ||

@@ -1537,7 +1537,7 @@ static void pump_udp_sockets(struct aimesh_runtime *am,
 				rsp[3] = 0x00U;
 				memcpy(rsp + 4U, pkt + 4U, 4U);
 				(void)snprintf((char *)rsp + 0x88U, 32U, "255.255.255.0");
-				(void)snprintf((char *)rsp + 0xA8U, 32U, "ZWRT");
+				(void)snprintf((char *)rsp + 0xA8U, 32U, "ImmortalWrt");
 				(void)snprintf((char *)rsp + 0xC8U, 32U, "%.31s",
 					       host->ssid[0] ? host->ssid : "ZMesh");
 				memcpy(rsp + 0xF9U, host->local_al_mac, 6U);

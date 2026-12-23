@@ -8,7 +8,7 @@
 | :--- | :--- | :--- |
 | **`flashing/`** | [刷机安全须知与 32 款机型刷机总表](flashing/README.md) ([English](flashing/README.en.md))<br>各单机型 `ttl-flash-*.md` 与 [`sr7420.md`](flashing/sr7420.md) | 3.3V TTL 串口接线注意事项、5 种分区引导方式对比，以及各机型的具体刷入与救砖步骤 |
 | **`build-and-packages/`** | [编译指南](build-and-packages/build-guide.md) ([English](build-and-packages/build-guide.en.md))<br>[内置软件包与插件说明](build-and-packages/packages-matrix.md) ([English](build-and-packages/packages-matrix.en.md)) | Linux 编译环境准备、3 行最小配置编译方法、`SR7420` 外部打包参数、默认驱动与可选 LuCI 插件列表 |
-| **`diagnostics/`** | [硬件自检、常见排障与提单指南](diagnostics/selftest-and-troubleshooting.md) ([English](diagnostics/selftest-and-troubleshooting.en.md)) | `zwrt-ppu-selftest` 9 项自检输出说明、光口/桥接/无线/流控命令行检查方法，以及提交 Issue 前的隐私脱敏须知 |
+| **`diagnostics/`** | [硬件自检、常见排障与提单指南](diagnostics/selftest-and-troubleshooting.md) ([English](diagnostics/selftest-and-troubleshooting.en.md)) | `immortalwrt-ppu-selftest` 9 项自检输出说明、光口/桥接/无线/流控命令行检查方法，以及提交 Issue 前的隐私脱敏须知 |
 | **`architecture/`** | [硬件加速架构与 `ZFP V4.0` 微码表](architecture/zfp-v4-acceleration.md) ([English](architecture/zfp-v4-acceleration.en.md)) | `nf_flow_table → fnoffload → npu` 三层转发原理、PPU 微码四分区地址表、PON/FTTR/Wi-Fi/SQM/TUN/硬件加密技术细节 |
 | **`development/`** | [新机型适配与 PR 提交规范](development/new-device-and-pr-guide.md) ([English](development/new-device-and-pr-guide.en.md)) | 适配新光猫前需采集的 10 项原厂硬件参数、`.dts + .mk` 编写模板、内核补丁 `0-offset` 要求与微码修改规范 |
 
@@ -16,5 +16,5 @@
 
 - **确认机型支持情况与能否刷入闪存**：见首页 [支持机型与适配状态](../README.md#支持机型与适配状态)
 - **首次拆机接 TTL 刷入固件**：请先阅读 [`flashing/README.md`](flashing/README.md) 顶部的五条安全红线
-- **遇到问题需要提交 GitHub Issue**：请按 [`diagnostics/selftest-and-troubleshooting.md`](diagnostics/selftest-and-troubleshooting.md) 附上 `zwrt-ppu-selftest --all --json` 输出
+- **遇到问题需要提交 GitHub Issue**：请按 [`diagnostics/selftest-and-troubleshooting.md`](diagnostics/selftest-and-troubleshooting.md) 附上 `immortalwrt-ppu-selftest --all --json` 输出
 - **准备适配新机型或提交代码 PR**：请先阅读 [`development/new-device-and-pr-guide.md`](development/new-device-and-pr-guide.md)

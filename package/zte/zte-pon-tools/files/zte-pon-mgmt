@@ -11,7 +11,7 @@
 #   zte-pon-mgmt restore    (boot: reload the bridge filter of an existing setup)
 #
 # Environment: PON_IFNAME (PON netdev; default pon.main.device, then pon),
-# MGMT_TRUST=trusted when the OLT is a ZWRT FTTR master (anything else is
+# MGMT_TRUST=trusted when the OLT is a ImmortalWrt FTTR master (anything else is
 # untrusted).
 #
 # up: interface network.pon_mgmt on the 8021q device <pon>.<vid> (device

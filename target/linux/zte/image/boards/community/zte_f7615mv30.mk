@@ -9,7 +9,7 @@
 # - 256 MiB SPI-NAND on &spifc. Stock layout has 23 MiB factory/calibration
 #   partitions (u-boot/others/parameter tags/wlan/usercfg/middle, all RO),
 #   then kernel1/kernel2/osgi1/osgi2/plugin_data + JFFS2 rootfs views.
-#   ZWRT reclaims 0x01700000..0x10000000 into 16 MiB bare-FIT kernel @0x01700000
+#   ImmortalWrt reclaims 0x01700000..0x10000000 into 16 MiB bare-FIT kernel @0x01700000
 #   + 217 MiB shared dynamic UBI @0x02700000; no OEM bbt_reserved on MV30.
 # - 1x 2.5G RTL8221B-VB-CG @ MDIO0 PHY1 (PHY ID 0x001CC849; live driver bind
 #   "RTL8221B-VB-CG 2.5Gbps PHY"; OEM "rlt8226b" is legacy naming), SoC XMAC0
@@ -58,7 +58,7 @@ define Device/zte_f7615mv30
     wpad-openssl \
     zte-wlan-caldata \
     $(ZTE_WIFI_MESH_PACKAGES)
-  # sysupgrade board_name whitelist: ZWRT's DTS compatible first entry is
+  # sysupgrade board_name whitelist: ImmortalWrt's DTS compatible first entry is
   # zte,f7615mv30. Do NOT add zte,133 / zte,zx279133 (SoC-wide strings would
   # let any ZX279133 board flash this image) or zte,f7615v3 (UV3b-only legacy).
   SUPPORTED_DEVICES := zte,f7615mv30 zte,zxhn-f7615mv30

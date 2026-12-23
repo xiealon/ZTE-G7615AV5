@@ -129,7 +129,7 @@ define Device/zte_g7615
   # stock-partition builds (CI_UBIPART=kernel2 under OEM U-Boot 2016.01) use
   # those board_names and would soft-brick if allowed to direct-sysupgrade a
   # Syzygy dual-UBI image without installing Syzygy U-Boot first. Any G7615/HX5
-  # already running ZWRT reports board_name "zte,g7615".
+  # already running ImmortalWrt reports board_name "zte,g7615".
   SUPPORTED_DEVICES += zte,g7615 zte,g7615-cu zte,g7615-ct
 endef
 TARGET_DEVICES += zte_g7615

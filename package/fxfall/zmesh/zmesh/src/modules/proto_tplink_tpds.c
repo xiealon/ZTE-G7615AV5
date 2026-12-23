@@ -664,7 +664,7 @@ static void tp_build_ctrl_mesh_id(const struct zmesh_mod_host_api *host,
 	char id_s[16];
 
 	out[0] = 0x01U; /* CAP / Controller mesh_id tag */
-	(void)snprintf(id_s, sizeof(id_s), "ZWRT%02X%02X",
+	(void)snprintf(id_s, sizeof(id_s), "ImmortalWrt%02X%02X",
 		       (unsigned)host->local_al_mac[4],
 		       (unsigned)host->local_al_mac[5]);
 	memcpy(out + 1U, id_s, 8U);
@@ -899,12 +899,12 @@ static void tp_build_identity_token(const struct zmesh_mod_host_api *host,
 	if (!ssid && host && host->ssid[0] != '\0')
 		ssid = host->ssid;
 	if (!ssid)
-		ssid = "ZWRT";
+		ssid = "ImmortalWrt";
 
 	slen = strlen(ssid);
 	if (slen > 32U)
 		slen = 32U;
-	memcpy(seed, "ZWRT-TP-TOKEN!", 14U);
+	memcpy(seed, "ImmortalWrt-TP-TOKEN!", 14U);
 	memcpy(seed + 14U, host->local_al_mac, 6U);
 	memcpy(seed + 20U, g_tp.token_salt, sizeof(g_tp.token_salt));
 	memcpy(seed + 20U + sizeof(g_tp.token_salt), ssid, slen);
@@ -1099,7 +1099,7 @@ static void tp_refresh_token_seeds(const struct zmesh_mod_host_api *host)
 				  NULL, 0U, l_hist, sizeof(l_hist),
 				  l_enr, &l_enr_cnt, 8U);
 
-	/* Priority: explicit migrated tp_token_ssid -> host->ssid -> ssid_5g -> hist -> enrolled -> ZWRT */
+	/* Priority: explicit migrated tp_token_ssid -> host->ssid -> ssid_5g -> hist -> enrolled -> ImmortalWrt */
 	tp_seed_add(z_tok);
 	tp_seed_add(l_tok);
 	tp_seed_add(hssid);
@@ -1108,7 +1108,7 @@ static void tp_refresh_token_seeds(const struct zmesh_mod_host_api *host)
 	tp_seed_add_words(l_hist);
 	for (i = 0U; i < l_enr_cnt; ++i)
 		tp_seed_add(l_enr[i]);
-	tp_seed_add("ZWRT");
+	tp_seed_add("ImmortalWrt");
 }
 
 static const char *tp_pick_token_seed(const struct zmesh_mod_host_api *host,
@@ -1116,7 +1116,7 @@ static const char *tp_pick_token_seed(const struct zmesh_mod_host_api *host,
 {
 	tp_refresh_token_seeds(host);
 	if (g_tp_seeds.count == 0U)
-		return "ZWRT";
+		return "ImmortalWrt";
 	return g_tp_seeds.seeds[idx % g_tp_seeds.count];
 }
 
@@ -1514,12 +1514,12 @@ static void tp_sync_cap_to_re_topo_db(const struct zmesh_mod_host_api *host,
 	if (!do_set) {
 		(void)snprintf(json, sizeof(json),
 			       "{\"method\":\"add\",\"mapd\":{\"table\":\"topology_db\","
-			       "\"name\":\"%s\",\"para\":{\"mac\":\"%s\",\"name\":\"ZWRT\",\"model\":\"ZWRT\"}}}",
+			       "\"name\":\"%s\",\"para\":{\"mac\":\"%s\",\"name\":\"ImmortalWrt\",\"model\":\"ImmortalWrt\"}}}",
 			       mac_key, mac_key);
 		(void)tp_send_passthrough_ds(host, dst_mac, "1", json);
 	} else {
 		(void)snprintf(json, sizeof(json),
-			       "{\"method\":\"set\",\"mapd\":{\"%s\":{\"mac\":\"%s\",\"name\":\"ZWRT\",\"model\":\"ZWRT\"}}}",
+			       "{\"method\":\"set\",\"mapd\":{\"%s\":{\"mac\":\"%s\",\"name\":\"ImmortalWrt\",\"model\":\"ImmortalWrt\"}}}",
 			       mac_key, mac_key);
 		(void)tp_send_passthrough_ds(host, dst_mac, "2", json);
 	}
@@ -1565,14 +1565,14 @@ static int tp_fmt_host_band_fields(char *dst, size_t cap,
 				   bool is_bs, bool bs_en, bool is_5g, bool compat_psk)
 {
 	char essid[132], ekey[132];
-	const char *ssid = "ZWRT";
+	const char *ssid = "ImmortalWrt";
 	const char *key = "";
 	uint8_t akm = 0x01U;
 	bool has_key;
 	int n;
 
 	if (host) {
-		ssid = (host->ssid[0] != '\0') ? host->ssid : "ZWRT";
+		ssid = (host->ssid[0] != '\0') ? host->ssid : "ImmortalWrt";
 		akm = host->akm_mask;
 		key = host->passphrase;
 		if (is_5g && host->split_band && host->ssid_5g[0] != '\0') {
@@ -1869,7 +1869,7 @@ static bool tp_wsc_put_m8_credential(const struct zmesh_mod_host_api *host,
 	uint8_t mid_buf[9], tp_v1[25], tp_tok[42], tp_cap[16];
 	char bh_ssid[9];
 	tp_ensure_token_salt();
-	const char *ssid = (host->ssid[0] != '\0') ? host->ssid : "ZWRT";
+	const char *ssid = (host->ssid[0] != '\0') ? host->ssid : "ImmortalWrt";
 	const char *bh_key = (!(host->akm_mask & 0x04U) && strlen(host->passphrase) >= 8U)
 			     ? host->passphrase : g_tp.fallback_bh_key;
 	size_t coff = 0U, mod_payload_len, uncomp_len, lzma_len, cfg_blob_len;
@@ -2080,12 +2080,12 @@ static void tp_handle_wsc_m1(const struct zmesh_mod_host_api *host,
 	    !tp_wsc_put_be16(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1010U, 0x0009U) ||
 	    !tp_wsc_put_u8(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x100DU, 0x01U) ||
 	    !tp_wsc_put_be16(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1008U, 0x2480U) ||
-	    !tp_wsc_put(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1021U, "ZWRT", 4U) ||
+	    !tp_wsc_put(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1021U, "ImmortalWrt", 4U) ||
 	    !tp_wsc_put(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1023U, "ZXSLC SR1010", 12U) ||
 	    !tp_wsc_put(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1024U, "V3.0", 4U) ||
 	    !tp_wsc_put(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1042U, "00000000", 8U) ||
 	    !tp_wsc_put(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1054U, dev_type, 8U) ||
-	    !tp_wsc_put(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1011U, "ZWRT", 4U) ||
+	    !tp_wsc_put(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1011U, "ImmortalWrt", 4U) ||
 	    !tp_wsc_put_u8(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x103CU, rf_bands) ||
 	    !tp_wsc_put_be16(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1002U, 0x0000U) ||
 	    !tp_wsc_put_be16(g_wsc_msg, sizeof(g_wsc_msg), &moff, 0x1009U, 0x0000U) ||

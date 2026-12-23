@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * zmesh_backend_zwrt.h — Native ZWRT OpenWrt 25.12 (mac80211 / mt76 / UCI / ubus) backend.
+ * zmesh_backend_zwrt.h — Native ImmortalWrt OpenWrt 25.12 (mac80211 / mt76 / UCI / ubus) backend.
  *
- * Implements struct zmesh_agent_backend_ops for ZWRT boards (ZX279133 / ZX279132 /
+ * Implements struct zmesh_agent_backend_ops for ImmortalWrt boards (ZX279133 / ZX279132 /
  * G7615AV5 / SR1010 / MT7916 / MT7992) with zero external library dependencies,
  * idempotent UCI updates, async wifi reload, detached setsid() 2PC dead-man
  * rollback, and pure-integer STA/backhaul telemetry.

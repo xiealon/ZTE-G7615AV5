@@ -274,7 +274,7 @@
  *   WHITE = ZTE 全局 GPIO 17 = gpio1  1 = p1-1
  * 两者都是低电平点亮。原厂 zte_gpio_init() 把 RED 设为输出低（开机亮）、
  * WHITE 设为输出高（灭），随后 cspd 在系统就绪后切到 WHITE 常亮。
- * ZWRT 之前没有任何节点 claim 这两根线，所以前面板状态灯一直不亮。
+ * ImmortalWrt 之前没有任何节点 claim 这两根线，所以前面板状态灯一直不亮。
  */
 / {
 	leds {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Minimal ~8 KiB zero-bloat execv compatibility shim for ZWRT Next v3.0.
+ * Minimal ~8 KiB zero-bloat execv compatibility shim for ImmortalWrt Next v3.0.
  * All runtime daemons and control utilities now live in standalone single-
  * responsibility ELF binaries for optimal startup speed, RSS, and gdb/perf
  * debuggability.
@@ -29,7 +29,7 @@ static const struct zc_ext_applet g_ext_applets[] = {
 	{ "zte-ponctl",         "/usr/sbin/zte-ponctl" },
 	{ "zte-pon-calibrate",  "/usr/sbin/zte-pon-calibrate" },
 	{ "zte-fwslot",         "/usr/sbin/zte-fwslot" },
-	{ "zwrt-ppu-selftest",  "/usr/sbin/zwrt-ppu-selftest" },
+	{ "immortalwrt-ppu-selftest",  "/usr/sbin/immortalwrt-ppu-selftest" },
 };
 
 static const struct zc_ext_applet *find_ext_applet(const char *name)

@@ -37,7 +37,7 @@
  *                    - OP_TXPOWER_ON1= gpio4.6  (GPIO 70, active-low TX enable)
  *                * Downstream FTTR mini-OLT (external FPGA + UX3326): requires
  *                  closed-source 3.8 MiB FPGA bitstream; intentionally omitted
- *                  per ZWRT open-source policy (unlike ZX279133 + ZX279201A).
+ *                  per ImmortalWrt open-source policy (unlike ZX279133 + ZX279201A).
  *  - USB:      Dual xHCI (&usb2 @ 15008000 = physical USB 3.0 5 Gbps port,
  *              &usb3 @ 15010000 = physical USB 2.0 480 Mbps port)
  *  - Front UI: 16-bit active-low LSB-first 74HC595 serial shift register

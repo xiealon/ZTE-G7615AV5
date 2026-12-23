@@ -3,7 +3,7 @@
  * UX3326S downstream BOSA of the ZTE G100P/G100S-17N3 FTTR port.
  *
  * Calibration layout, bit packing, unlock and latch sequence ported from
- * Heroicus ZWRT-G100S-17N3 package/zte/zte-pon-tools/src/ux3326s_fttr.c
+ * Heroicus ImmortalWrt-G100S-17N3 package/zte/zte-pon-tools/src/ux3326s_fttr.c
  * (v1.4.4, GPL-2.0-only), and checked against the stock UX3326S.ko
  * (bob_init, init_UX3326S, load_A2_Table_to_UX3326S, filedata_to_reg10bit,
  * filedata_to_reg6bit) and the stock ux3326s_proc tool.

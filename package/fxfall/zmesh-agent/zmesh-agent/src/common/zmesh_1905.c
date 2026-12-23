@@ -1483,7 +1483,7 @@ static const uint8_t *wsc_find_attr(const uint8_t *buf, size_t len,
 	return NULL;
 }
 
-static char g_wsc_vendor[32] = "ZWRT";
+static char g_wsc_vendor[32] = "ImmortalWrt";
 static char g_wsc_model[48]  = "ZMesh-Agent";
 static char g_wsc_serial[24] = "";
 

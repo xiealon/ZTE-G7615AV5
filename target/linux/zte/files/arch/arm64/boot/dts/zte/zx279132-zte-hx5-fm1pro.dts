@@ -3,7 +3,7 @@
  * Device Tree for ZTE ZXHN HX5-FM1Pro (China Mobile FTTR master, ZX279132,
  * project-132SG, board vid=155).
  *
- * Derived from fxfall/ZWRT next
+ * Derived from fxfall/ImmortalWrt next
  *   target/linux/zte/files/arch/arm64/boot/dts/zte/zx279132-zte-g7615.dts
  * and cross-checked against the DTS extracted from
  *   openwrt-zte-zx279133-zte_g7615-squashfs-sysupgrade.bin
@@ -281,7 +281,7 @@
 	opsd-gpios = <&gpio2 1 GPIO_ACTIVE_HIGH>;
 	/*
 	 * PON APD / PON_POWER_ON = gpio 3 (gpio0.3). The OEM 4.19 kernel's
-	 * per-vid table sets init=1 on it, but ZWRT does not run that table;
+	 * per-vid table sets init=1 on it, but ImmortalWrt does not run that table;
 	 * claim it lazily via the PON driver (patch 738) instead of an early
 	 * gpio-hog, which hangs cold boot when fiber is already plugged in.
 	 * Driver raises it only after 3 s of LOS with dark primary BoB RX.

@@ -128,7 +128,7 @@ Detailed guides and technical references are organized by topic under [`docs/`](
 | :--- | :--- | :--- | :--- |
 | **`docs/flashing/`** | [Flashing Safety & 32-Board Index](docs/flashing/README.en.md) | [刷机安全须知与 32 款机型刷机总表](docs/flashing/README.md) | 3.3V UART-TTL safety rules, comparison of the 5 partition schemes, and 21 per-board flashing guides |
 | **`docs/build-and-packages/`** | [Build Guide](docs/build-and-packages/build-guide.en.md) · [Packages Matrix](docs/build-and-packages/packages-matrix.en.md) | [编译指南](docs/build-and-packages/build-guide.md) · [内置软件包与插件说明](docs/build-and-packages/packages-matrix.md) | Build dependencies, board-specific flags, default kernel/userspace drivers, and optional LuCI apps |
-| **`docs/diagnostics/`** | [Self-Test & Troubleshooting](docs/diagnostics/selftest-and-troubleshooting.en.md) | [硬件自检、常见排障与提单指南](docs/diagnostics/selftest-and-troubleshooting.md) | `zwrt-ppu-selftest` 9-domain guide, PON/Wi-Fi/SQM diagnostic CLI tools, and log redaction checklist |
+| **`docs/diagnostics/`** | [Self-Test & Troubleshooting](docs/diagnostics/selftest-and-troubleshooting.en.md) | [硬件自检、常见排障与提单指南](docs/diagnostics/selftest-and-troubleshooting.md) | `immortalwrt-ppu-selftest` 9-domain guide, PON/Wi-Fi/SQM diagnostic CLI tools, and log redaction checklist |
 | **`docs/architecture/`** | [Hardware Offload & `ZFP V4.0` Spec](docs/architecture/zfp-v4-acceleration.en.md) | [硬件加速架构与 `ZFP V4.0` 微码表](docs/architecture/zfp-v4-acceleration.md) | 3-layer hardware flow offload internals, PPU instruction SRAM address table, and subsystem specs |
 | **`docs/development/`** | [Board Porting & PR Standards](docs/development/new-device-and-pr-guide.en.md) | [新机型适配与 PR 提交规范](docs/development/new-device-and-pr-guide.md) | 10 OEM facts to collect before porting, `.dts + .mk` templates, patch hygiene, and microcode rules |
 
@@ -142,8 +142,8 @@ When reporting routing, PON registration, Wi-Fi, or stability issues, **log into
 
 ```bash
 cat /etc/os-release && uname -a
-zwrt-ppu-selftest --all
-zwrt-ppu-selftest --all --json
+immortalwrt-ppu-selftest --all
+immortalwrt-ppu-selftest --all --json
 dmesg | grep -Ei 'zx27913|npu|ppu|pon|woe|fnoffload|fttr|warn|bug|oops|panic' | tail -n 80
 ```
 
@@ -153,7 +153,7 @@ dmesg | grep -Ei 'zx27913|npu|ppu|pon|woe|fnoffload|fttr|warn|bug|oops|panic' | 
 
 New board ports, driver fixes, and package improvements are welcome. Please read [`docs/development/new-device-and-pr-guide.en.md`](docs/development/new-device-and-pr-guide.en.md) before opening a PR:
 - New community boards drop in via a standalone `.dts` and `image/boards/community/<vendor>_<model>.mk`. Keep all factory bootloader and optical/wireless calibration partitions `read-only;`, and set `IMAGES :=` (RAM-boot image only) until persistent flash writing and recovery are tested on hardware.
-- Kernel patches must apply with `100% 0-offset` and fold fixes into their owning driver patch; any NPU microcode change must follow the `Register → Arm → Scrub` slot rules and pass `zwrt-ppu-selftest --all` (`FAIL=0`).
+- Kernel patches must apply with `100% 0-offset` and fold fixes into their owning driver patch; any NPU microcode change must follow the `Register → Arm → Scrub` slot rules and pass `immortalwrt-ppu-selftest --all` (`FAIL=0`).
 
 ---
 
@@ -179,7 +179,7 @@ Special thanks to the community developers who contributed board ports, kernel d
 
 `vhu231`, `39moe`, `1948067484`, `cc201008`, `Heroicus`, `zhoufla`, `epyc66`, `gcshr`, `nKsyn`, `Nattsu39`, `ASDguy9527`, `deepsleepv4`, `fan0312`, `oyy321`, `danbao`, `Kikoch`, `Opnwall`, `sanwupro`, `sy1989`, `xiaoxiaozhou-zcx`, `YangHaoNing-CN`, `Aabandon`, `Adams`, `aybru`, `ccqwertyui`, `cheneylaw`, `DickDock`, `DreamLighter`, `fang`, `Morrowind`, `MousenIvan`, `OCEagle`, `oneshu`, `sKyissKy`, `wyd19841002-create`, `xe5700`, `yousalovehanser`, `YuZu` (`柚子`), and `Zlion-Y`.
 
-Thanks as well to every user who tested `initramfs` builds over TFTP, shared `zwrt-ppu-selftest` logs, verified LED/button GPIOs across hardware batches, and reported detailed Issues.
+Thanks as well to every user who tested `initramfs` builds over TFTP, shared `immortalwrt-ppu-selftest` logs, verified LED/button GPIOs across hardware batches, and reported detailed Issues.
 
 ### 4. License
 

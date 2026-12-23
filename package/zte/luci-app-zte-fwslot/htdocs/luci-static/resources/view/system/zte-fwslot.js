@@ -16,9 +16,9 @@ var callSwitch = rpc.declare({
 	expect: { '': {} }
 });
 
-/* ZWRT, ImmortalWrt and OpenWrt images carry their name in the version, the vendor firmware does not. */
+/* ImmortalWrt, ImmortalWrt and OpenWrt images carry their name in the version, the vendor firmware does not. */
 function systemName(version) {
-	var m = /^(ZWRT|\w*Wrt)\b/i.exec(version || '');
+	var m = /^(ImmortalWrt|\w*Wrt)\b/i.exec(version || '');
 
 	return m ? m[1] : _('Vendor firmware');
 }

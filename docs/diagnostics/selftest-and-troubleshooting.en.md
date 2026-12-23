@@ -2,29 +2,29 @@
 
 [简体中文](selftest-and-troubleshooting.md) | **English** · [Back to Project Root](../../README.en.md) · [Documentation](../README.en.md)
 
-Every `ZX279133` / `ZX279132` ZWRT v4.0 image ships with the onboard four-zone `ZFP V4.0` hardware verifier `/usr/sbin/zwrt-ppu-selftest` alongside decoupled domain CLI utilities. **Before opening any bug report, run the self-test and diagnostic commands below over SSH and attach their text output.**
+Every `ZX279133` / `ZX279132` ZWRT v4.0 image ships with the onboard four-zone `ZFP V4.0` hardware verifier `/usr/sbin/immortalwrt-ppu-selftest` alongside decoupled domain CLI utilities. **Before opening any bug report, run the self-test and diagnostic commands below over SSH and attach their text output.**
 
 ---
 
-## 1. Primary One-Command Verifier: `zwrt-ppu-selftest`
+## 1. Primary One-Command Verifier: `immortalwrt-ppu-selftest`
 
-`zwrt-ppu-selftest` automatically fingerprints the active board (`ZX279133 / ZX279132`, `DSA / direct ONU / ZX279201 companion`, `0-WOE / mt76 / ath12k`, `PON`, `USB`, `BTTL SEC`) and evaluates 9 hardware acceleration domains (`PASS / FAIL / SKIP`):
+`immortalwrt-ppu-selftest` automatically fingerprints the active board (`ZX279133 / ZX279132`, `DSA / direct ONU / ZX279201 companion`, `0-WOE / mt76 / ath12k`, `PON`, `USB`, `BTTL SEC`) and evaluates 9 hardware acceleration domains (`PASS / FAIL / SKIP`):
 
 ```bash
 # 1. Full hardware verification suite (recommended first step for bug reports)
-zwrt-ppu-selftest --all
+immortalwrt-ppu-selftest --all
 
 # 2. Single-line machine-readable JSON summary (required in GitHub Issue form!)
-zwrt-ppu-selftest --all --json
+immortalwrt-ppu-selftest --all --json
 
 # 3. Specialized modes:
-zwrt-ppu-selftest --quick         # Non-intrusive read-only check (no probe packets, no SQM toggle)
-zwrt-ppu-selftest --json          # Read-only quick check formatted as JSON
-zwrt-ppu-selftest --live-traffic  # Active ZCAM flow-hit & BMU page-pool (bppe_cnt + bppi_cnt) zero-leak audit
-zwrt-ppu-selftest --toggle-test   # Lossless runtime NPU-SQM (zfp-sqm) hook arm/disarm verification
+immortalwrt-ppu-selftest --quick         # Non-intrusive read-only check (no probe packets, no SQM toggle)
+immortalwrt-ppu-selftest --json          # Read-only quick check formatted as JSON
+immortalwrt-ppu-selftest --live-traffic  # Active ZCAM flow-hit & BMU page-pool (bppe_cnt + bppi_cnt) zero-leak audit
+immortalwrt-ppu-selftest --toggle-test   # Lossless runtime NPU-SQM (zfp-sqm) hook arm/disarm verification
 ```
 
-### Understanding the 9 `zwrt-ppu-selftest` Domains
+### Understanding the 9 `immortalwrt-ppu-selftest` Domains
 
 | Domain | Verification Scope & Expected Outcome |
 | :--- | :--- |
@@ -49,7 +49,7 @@ zwrt-ppu-selftest --toggle-test   # Lossless runtime NPU-SQM (zfp-sqm) hook arm/
 | **WAN/LAN Roles / Flowtable / 4in6** | `/usr/libexec/zx279133-wan-ports` | `/sys/kernel/debug/zx279133-wanid`<br>`/sys/kernel/debug/zx279133-flows*`<br>`/sys/kernel/debug/zx279133-tm`<br>`/proc/net/nf_flowtable_summary`<br>`/proc/net/nf_flowtable_clients` |
 | **Wi-Fi 6 (`mt76`) / Wi-Fi 7 (`ath12k` / `mt7996e`) WOE** | `iw dev`, `lspci` | `/sys/kernel/debug/zx279133_wifi`<br>`/sys/kernel/debug/zx279133-woe` (MT7916)<br>`/sys/kernel/debug/zx279133-qca-woe` (QCN9224/6224)<br>`/sys/kernel/debug/zx279133_reorder` |
 | **NPU Smart SQM v5 / Client Rate Limits** | `sqm-npu-ctl status`<br>`npu-qos status`<br>`zte-client-limits list` | `/dev/zx279133-ctl` QoS ioctl telemetry, `zx279133-tm` |
-| **Direct-TUN Proxy (Prism / Mihomo / Sing-box)** | `zwrt-ppu-selftest --quick` | `/sys/module/tun` (`kmod-npu-tun`), `/sys/kernel/debug/zx279133-tun` |
+| **Direct-TUN Proxy (Prism / Mihomo / Sing-box)** | `immortalwrt-ppu-selftest --quick` | `/sys/module/tun` (`kmod-npu-tun`), `/sys/kernel/debug/zx279133-tun` |
 | **USB Offload & BTTL SEC Crypto** | `zx-sec-ctl` | `/sys/kernel/debug/zx279133_usb`<br>`grep zx279133 /proc/crypto` |
 | **Dual-Slot Status & Switching (SR1010 / SR7420)** | `zte-fwslot status` / `zte-fwslot info -j` | `/proc/mtd` |
 
@@ -67,9 +67,9 @@ echo "model=$(cat /tmp/sysinfo/model 2>/dev/null) board=$(cat /tmp/sysinfo/board
 uname -a
 
 echo "=== 2. ZFP 4-Zone Self-Test ==="
-if command -v zwrt-ppu-selftest >/dev/null 2>&1; then
-  zwrt-ppu-selftest --all
-  zwrt-ppu-selftest --all --json
+if command -v immortalwrt-ppu-selftest >/dev/null 2>&1; then
+  immortalwrt-ppu-selftest --all
+  immortalwrt-ppu-selftest --all --json
 fi
 
 echo "=== 3. Kernel Alerts ==="

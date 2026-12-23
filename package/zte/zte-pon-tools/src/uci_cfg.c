@@ -2752,7 +2752,7 @@ int zte_load_uci_cfg(const char *pon_cfg_path, const char *legacy_zte_cfg_path,
 	out->mgmt_vlan = ZTE_MGMT_VLAN_AUTO;
 	out->olt_time = true;
 	out->olt_time_utc = false;
-	/* What a CT FTTR master expects of its slaves (ZWRT ct_fttr profile).
+	/* What a CT FTTR master expects of its slaves (ImmortalWrt ct_fttr profile).
 	 * Reported only with fttr_slave on.
 	 */
 	out->fttr_slave = false;

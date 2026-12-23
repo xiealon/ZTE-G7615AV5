@@ -13,7 +13,7 @@ EXPLICIT_MODE=0
 
 usage() {
 	cat <<'EOF'
-Usage: zwrt-ppu-selftest [OPTIONS]
+Usage: immortalwrt-ppu-selftest [OPTIONS]
   --all           Run full hardware & ZFP 4-zone verification suite (default)
   --quick         Fast non-intrusive read-only verification (no traffic/toggle)
   --live-traffic  Include active flow/ZCAM & BMU zero-leak traffic probes
@@ -62,8 +62,8 @@ while [ $# -gt 0 ]; do
 done
 
 # Default behaviour for users who pass no explicit mode flag:
-#   - bare `zwrt-ppu-selftest`     -> full suite (live traffic + zfp-sqm toggle), documented default
-#   - `zwrt-ppu-selftest --json`   -> read-only quick suite, so issue-report collection never
+#   - bare `immortalwrt-ppu-selftest`     -> full suite (live traffic + zfp-sqm toggle), documented default
+#   - `immortalwrt-ppu-selftest --json`   -> read-only quick suite, so issue-report collection never
 #                                    reloads sqm-npu or touches the data path as a side effect
 if [ "$MODE" = "all" ] && [ "$LIVE_TRAFFIC" -eq 0 ] && [ "$TOGGLE_TEST" -eq 0 ]; then
 	if [ "$EXPLICIT_MODE" -eq 1 ] || [ "$JSON_OUT" -eq 0 ]; then
@@ -792,7 +792,7 @@ fnoffload_summary() {
 # MB at the 131072 conntrack limit. Above FT_HW_SCAN_MAX connections the
 # per-direction walk is skipped and the verdict uses the summary and fnoffload
 # counters only (no unsupported/quarantined direction counts then).
-FT_HW_SCAN_MAX="${ZWRT_SELFTEST_FT_SCAN_MAX:-4096}"
+FT_HW_SCAN_MAX="${IMMORTALWRT_SELFTEST_FT_SCAN_MAX:-4096}"
 case "$FT_HW_SCAN_MAX" in
 ''|*[!0-9]*) FT_HW_SCAN_MAX=4096 ;;
 esac

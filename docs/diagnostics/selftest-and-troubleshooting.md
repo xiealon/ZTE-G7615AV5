@@ -2,29 +2,29 @@
 
 **简体中文** | [English](selftest-and-troubleshooting.en.md) · [返回项目首页](../../README.md) · [文档目录](../README.md)
 
-ZWRT v4.0 在所有 `ZX279133` / `ZX279132` 固件中内置了一站式四分区 `ZFP V4.0` 硬件自检命令 `/usr/sbin/zwrt-ppu-selftest` 与 7 包解耦专项诊断 CLI。**提交任何故障 Issue 前，请务必先在设备 SSH 终端执行下述自检与采集命令。**
+ZWRT v4.0 在所有 `ZX279133` / `ZX279132` 固件中内置了一站式四分区 `ZFP V4.0` 硬件自检命令 `/usr/sbin/immortalwrt-ppu-selftest` 与 7 包解耦专项诊断 CLI。**提交任何故障 Issue 前，请务必先在设备 SSH 终端执行下述自检与采集命令。**
 
 ---
 
-## 一、核心必跑一键自检接口：`zwrt-ppu-selftest`
+## 一、核心必跑一键自检接口：`immortalwrt-ppu-selftest`
 
-`zwrt-ppu-selftest` 会自动识别当前设备硬件画像（`ZX279133 / ZX279132`、`DSA / 直连光猫 / ZX279201 伴随桥`、`0-WOE / mt76 / ath12k`、`PON`、`USB`、`BTTL SEC`），并逐域输出 `PASS / FAIL / SKIP` 判定：
+`immortalwrt-ppu-selftest` 会自动识别当前设备硬件画像（`ZX279133 / ZX279132`、`DSA / 直连光猫 / ZX279201 伴随桥`、`0-WOE / mt76 / ath12k`、`PON`、`USB`、`BTTL SEC`），并逐域输出 `PASS / FAIL / SKIP` 判定：
 
 ```bash
 # 1. 全量自检（提 Issue 必跑：覆盖 9 大加速域 + 网关流量探测 + zfp-sqm 无损热切换自检）
-zwrt-ppu-selftest --all
+immortalwrt-ppu-selftest --all
 
 # 2. 结构化单行 JSON 汇总（提 Issue 必贴！与 --all 组合输出完整探测报告）
-zwrt-ppu-selftest --all --json
+immortalwrt-ppu-selftest --all --json
 
 # 3. 其他专项参数：
-zwrt-ppu-selftest --quick         # 纯只读毫秒级巡检（不发探测包、不触发动态热切换，适合业务高峰期采样）
-zwrt-ppu-selftest --json          # 单独执行等同 --quick --json（纯只读 JSON 输出）
-zwrt-ppu-selftest --live-traffic  # 单独执行 ZCAM 硬件流表命中与 BMU 页池（bppe_cnt + bppi_cnt）零泄漏审计
-zwrt-ppu-selftest --toggle-test   # 单独执行 NPU-SQM (zfp-sqm) 运行期动态挂载/卸载与无损恢复测试
+immortalwrt-ppu-selftest --quick         # 纯只读毫秒级巡检（不发探测包、不触发动态热切换，适合业务高峰期采样）
+immortalwrt-ppu-selftest --json          # 单独执行等同 --quick --json（纯只读 JSON 输出）
+immortalwrt-ppu-selftest --live-traffic  # 单独执行 ZCAM 硬件流表命中与 BMU 页池（bppe_cnt + bppi_cnt）零泄漏审计
+immortalwrt-ppu-selftest --toggle-test   # 单独执行 NPU-SQM (zfp-sqm) 运行期动态挂载/卸载与无损恢复测试
 ```
 
-### `zwrt-ppu-selftest` 9 大测试域判定基准
+### `immortalwrt-ppu-selftest` 9 大测试域判定基准
 
 | 测试域编号与名称 | 核验内容与预期通过条件 |
 | :--- | :--- |
@@ -49,7 +49,7 @@ zwrt-ppu-selftest --toggle-test   # 单独执行 NPU-SQM (zfp-sqm) 运行期动�
 | **WAN/LAN 映射 / 硬件流表 / 4in6** | `/usr/libexec/zx279133-wan-ports` | `/sys/kernel/debug/zx279133-wanid`<br>`/sys/kernel/debug/zx279133-flows*`<br>`/sys/kernel/debug/zx279133-tm`<br>`/proc/net/nf_flowtable_summary`<br>`/proc/net/nf_flowtable_clients` |
 | **Wi-Fi 6 (`mt76`) / Wi-Fi 7 (`ath12k` / `mt7996e`) 无线卸载** | `iw dev`、`lspci` | `/sys/kernel/debug/zx279133_wifi`<br>`/sys/kernel/debug/zx279133-woe`（MT7916）<br>`/sys/kernel/debug/zx279133-qca-woe`（QCN9224/6224）<br>`/sys/kernel/debug/zx279133_reorder` |
 | **NPU Smart SQM v5 / 单机限速** | `sqm-npu-ctl status`<br>`npu-qos status`<br>`zte-client-limits list` | `/dev/zx279133-ctl` QoS 遥测输出、`zx279133-tm` 计数 |
-| **TUN 透明代理（Prism / Mihomo / Sing-box）** | `zwrt-ppu-selftest --quick` | `/sys/module/tun`（`kmod-npu-tun`）、`/sys/kernel/debug/zx279133-tun` |
+| **TUN 透明代理（Prism / Mihomo / Sing-box）** | `immortalwrt-ppu-selftest --quick` | `/sys/module/tun`（`kmod-npu-tun`）、`/sys/kernel/debug/zx279133-tun` |
 | **USB 卸载 & BTTL SEC 硬件加解密** | `zx-sec-ctl` | `/sys/kernel/debug/zx279133_usb`<br>`grep zx279133 /proc/crypto` |
 | **双分区槽位查询与切换（SR1010 / SR7420）** | `zte-fwslot status` / `zte-fwslot info -j` | `/proc/mtd` |
 
@@ -67,9 +67,9 @@ echo "model=$(cat /tmp/sysinfo/model 2>/dev/null) board=$(cat /tmp/sysinfo/board
 uname -a
 
 echo "=== 2. ZFP 4-Zone Self-Test ==="
-if command -v zwrt-ppu-selftest >/dev/null 2>&1; then
-  zwrt-ppu-selftest --all
-  zwrt-ppu-selftest --all --json
+if command -v immortalwrt-ppu-selftest >/dev/null 2>&1; then
+  immortalwrt-ppu-selftest --all
+  immortalwrt-ppu-selftest --all --json
 fi
 
 echo "=== 3. Kernel Alerts ==="

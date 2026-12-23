@@ -195,7 +195,7 @@ function valid_vlan(v) {
 	const n = +v;
 	if (n == 0)
 		return true;
-	/* Block ZWRT DSA internal reserved VIDs 59..62 */
+	/* Block ImmortalWrt DSA internal reserved VIDs 59..62 */
 	return n >= 1 && n <= 4094 && !(n >= 59 && n <= 62);
 }
 
@@ -329,7 +329,7 @@ function mac_la_add(mac, n) {
 }
 
 /*
- * LAN address of a ZWRT slave from its PON MAC: its br-lan defaults to
+ * LAN address of a ImmortalWrt slave from its PON MAC: its br-lan defaults to
  * LA(PON MAC + 8) (zte-pon-tools 12-zte-pon-mac), looked up in the leases
  * then ARP (exact MAC, so no FTTR FDB check: it may be learned on a copper
  * port or have aged out); else the lease whose client-id is the DUID-LL/LLT
@@ -411,7 +411,7 @@ function model_keys(model) {
 /*
  * LAN address of a slave, best effort: all leases whose MAC the kernel
  * learned behind that ONU (vid 0, not older than FDB_MAX_AGE). The lease of
- * own_mac (ZWRT PON MAC) if there is one; else the one whose hostname holds
+ * own_mac (ImmortalWrt PON MAC) if there is one; else the one whose hostname holds
  * the model if exactly one fresh entry does (or exactly one at all when none
  * is fresh); otherwise up to 8 candidates, fresh ones first.
  * skip_net/skip_mask: subnet left out (management subnet), null = none.
@@ -476,9 +476,9 @@ function lan_lookup(onu_id, data_gem, model, own_mac, leases, fdb, skip_net, ski
 
 /*
  * Management address of each slave in the zte-fttrd status.
- * ZWRT slave (probe answered) with the management host provisioned or being
+ * ImmortalWrt slave (probe answered) with the management host provisioned or being
  * provisioned: the lease of its PON MAC in the management subnet. Otherwise
- * (stock slave, or ZWRT slave without a management address): lan_lookup().
+ * (stock slave, or ImmortalWrt slave without a management address): lan_lookup().
  * fdb: parse_fttr_fdb() result, null = unknown.
  */
 function mgmt_slaves(onus, leases, fdb, net, mask, arp, mgmt_reachable) {
@@ -535,7 +535,7 @@ function mgmt_slaves(onus, leases, fdb, net, mask, arp, mgmt_reachable) {
 			continue;
 		}
 
-		/* Not a ZWRT slave (or the daemon cannot tell): LAN address */
+		/* Not a ImmortalWrt slave (or the daemon cannot tell): LAN address */
 		s.lan = lan_lookup(onu_id, data_gem, model, '', leases, fdb, null, 0);
 		s.web = (s.lan.state == 'found') ? { ip: s.lan.address, path: '/', source: 'stock-lan' } :
 			{ ip: '', path: '/', source: '' };
@@ -638,8 +638,8 @@ function query_upstream_pon(uci) {
 	}
 
 	const pon_bridged = !!access('/sys/class/net/br-lan/brif/pon');
-	/* Joining a ZWRT master is automatic (zte-meshd bridges pon into br-lan) */
-	up.upstream_is_master = (match(up.olt_equipment_id || '', /FTTR|ZWRT|G7615|G100|ZX279/i) != null);
+	/* Joining a ImmortalWrt master is automatic (zte-meshd bridges pon into br-lan) */
+	up.upstream_is_master = (match(up.olt_equipment_id || '', /FTTR|ImmortalWrt|G7615|G100|ZX279/i) != null);
 	up.fttr_slave_enabled = up.upstream_is_master;
 	up.fttr_slave_joined = up.online && pon_bridged;
 
@@ -806,7 +806,7 @@ const methods = {
 				}
 			}
 
-			/* Web UI address of each slave (LAN, or management VLAN for ZWRT) */
+			/* Web UI address of each slave (LAN, or management VLAN for ImmortalWrt) */
 			const web_by_sn = {};
 			for (let s in slaves_of(uci, mgmt, daemon?.onus).slaves)
 				if (s.sn && s.web)
@@ -1138,7 +1138,7 @@ const methods = {
 	},
 
 	/* Leases of the management subnet from the dnsmasq lease file(s), and
-	 * the management (ZWRT) or LAN (stock) address of each slave
+	 * the management (ImmortalWrt) or LAN (stock) address of each slave
 	 */
 	get_mgmt_leases: {
 		call: function() {

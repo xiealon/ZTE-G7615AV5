@@ -9,7 +9,7 @@
 #      kernel2 40M |.osgi1/osgi2/plugin_data reclaimed into a single
 #      193 MiB "ubi" @ 0x3f00000 (linux,ubi); no bbt_reserved on this model.
 #    The stock FIT slots carry ZTE-wrapped (signed) kernels, so the stock
-#    bootloader cannot start a plain ZWRT FIT: this device boots ZWRT via
+#    bootloader cannot start a plain ImmortalWrt FIT: this device boots ImmortalWrt via
 #    the BootWeb recovery RAM loader. sysupgrade keeps the same raw
 #    kernel + shared "ubi" plan for when a bootable loader is installed.
 #  - Wi-Fi: MT7976DN (PCIe0) + MT7916AN (PCIe1) DBDC, MSI0/MSI1 + WOE

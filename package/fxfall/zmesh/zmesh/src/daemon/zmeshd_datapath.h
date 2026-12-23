@@ -27,7 +27,7 @@ extern "C" {
 #define ZMESHD_DP_IDEM_WINDOW_MS 250ULL
 #define ZMESHD_DP_NL_BUF_SZ      4096U
 
-/* Exact ABI mirror of ZWRT 737/739 kernel patch struct zte_npu_mesh_roam_req (24B) */
+/* Exact ABI mirror of ImmortalWrt 737/739 kernel patch struct zte_npu_mesh_roam_req (24B) */
 struct zmesh_npu_roam_req_abi {
 	uint8_t  sta_mac[6];
 	uint16_t vid;

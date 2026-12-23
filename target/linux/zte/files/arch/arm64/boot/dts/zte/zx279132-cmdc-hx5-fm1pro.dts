@@ -3,7 +3,7 @@
  * Dedicated ZX279132 Device Tree for CMDC HX5-FM1Pro (vid=155, project-132SG).
  *
  * Verified against OEM mtd1_u-boot.bin GpioInfoTbl, live OEM devmem2 GPIO /
- * pinctrl dumps, live ZWRT XG-PON O5 bring-up, czghzh/immortalwrt-wen DTS,
+ * pinctrl dumps, live ImmortalWrt XG-PON O5 bring-up, czghzh/immortalwrt-wen DTS,
  * and Syzygy M6.17-OPEN U-Boot:
  *  - Wi-Fi: MT7976CN + MT7916AN AX3000 DBDC on dual-HIF PCIe0 (expected 14c3:7906) +
  *    PCIe1 (14c3:790a) with WOE offload (woe_ddr_reserved 32 MiB @ 0x93000000).

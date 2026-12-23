@@ -52,7 +52,7 @@
  *             hardware-verified.
  *
  * Flash layout follows the plain "kernel + shared UBI" scheme used by
- * F7005MV3/G7615 in ZWRT. The FIT starts at the physical start of the
+ * F7005MV3/G7615 in ImmortalWrt. The FIT starts at the physical start of the
  * OEM kernel1 slot (0x1700000) so the vendor chainloader can still boot it:
  *   0x0000000..0x0170000  u-boot/others/tags/wlan/usercfg/middle  (RO)
  *   0x0170000..0x0270000  kernel  16 MiB  bare FIT
@@ -79,7 +79,7 @@
 		};
 
 		/* cmdline patch=9ff70000: EL3 Secure Monitor / PSCI resident
-		 * region (same carveout used by ZWRT's F7005MV3 board). */
+		 * region (same carveout used by ImmortalWrt's F7005MV3 board). */
 		secmon_reserved: buffer@9ff70000 {
 			reg = <0x0 0x9ff70000 0x0 0x00090000>;
 			no-map;

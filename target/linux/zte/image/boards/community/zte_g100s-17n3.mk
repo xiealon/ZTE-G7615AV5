@@ -16,7 +16,7 @@
 #    zte-wlan-caldata into the DT "mediatek,eeprom-file".
 #
 # The device name, DT compatible, compat version 2.0, SUPPORTED_DEVICES and
-# the flash layout match the Heroicus ZWRT-G100S-17N3 464 MiB builds, so the
+# the flash layout match the Heroicus ImmortalWrt-G100S-17N3 464 MiB builds, so the
 # two firmwares can sysupgrade to each other (use -n across them).
 # U-Boot reads 0xf00000 bytes of the kernel partition: KERNEL_SIZE 15360k
 # leaves 1 MiB (4 PEBs) for bad blocks.

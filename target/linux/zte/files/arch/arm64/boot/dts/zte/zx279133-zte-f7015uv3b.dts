@@ -42,7 +42,7 @@
  *              * Wi-Fi / PCIe / WOE: unpopulated on F7015UV3b ("wlan" MTD holds only
  *                a 392B backup paramtag; PCIe RC and WOE remain disabled).
  *              * VoIP POTS SLIC (OEM slc/usrline*.ko, tdm.ko): no open-source driver
- *                in ZWRT; omitted cleanly.
+ *                in ImmortalWrt; omitted cleanly.
  *              * Front-panel LEDs / buttons: OEM encrypted kernel holds the
  *                vid=80 GPIO table. LAN1..4 (gpio4.2..gpio4.5, active-low,
  *                OEM bspdriver.ko:mux_config_lanled 0x42..0x45) and PON

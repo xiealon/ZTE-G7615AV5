@@ -879,7 +879,7 @@ static void print_l2br_human(const struct zte_pon_l2br_status *l2,
 	unsigned int k;
 
 	if (header)
-		printf("=== ZWRT ZX279133 zfp-l2b Optical L2 Bridge Offload ===\n");
+		printf("=== ImmortalWrt ZX279133 zfp-l2b Optical L2 Bridge Offload ===\n");
 	printf("L2 Bridge Offload  : ppu_armed=%u active_bridges=%u fdb_hw=%u/%u wan_port=%u pon_pkts(rx=%u,tx=%u)\n",
 	       (unsigned int)l2->ppu_armed,
 	       (unsigned int)l2->active_count,

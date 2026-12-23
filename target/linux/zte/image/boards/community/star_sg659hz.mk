@@ -32,7 +32,7 @@ define Device/star_sg659hz
 	wpad-openssl \
 	zte-wlan-caldata \
 	$(ZTE_WIFI_MESH_PACKAGES)
-  # Flash-write/rollback and zwrt-ppu-selftest validation are still pending;
+  # Flash-write/rollback and immortalwrt-ppu-selftest validation are still pending;
   # submit initramfs-only for now.
   IMAGES :=
   SUPPORTED_DEVICES += star,sg659hz

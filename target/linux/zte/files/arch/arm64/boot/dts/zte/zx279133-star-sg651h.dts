@@ -207,7 +207,7 @@
 	/*
 	 * Same UX3361 BOSA / gpio2.1 wiring as SG350H: a low level means
 	 * optical signal present, so report OPSD active-low like the other
-	 * ZWRT ONU boards.  (The OEM DTB stores flag 0 here; that field is
+	 * ImmortalWrt ONU boards.  (The OEM DTB stores flag 0 here; that field is
 	 * driver-specific, unlike the standard gpio flags on LEDs/txp.)
 	 */
 	opsd-gpios = <&gpio2 1 GPIO_ACTIVE_LOW>;
@@ -259,7 +259,7 @@
 			};
 
 			/*
-			 * Reclaim OEM kernel0 (6M) + kernel1 (6M) = 12 MiB for ZWRT FIT
+			 * Reclaim OEM kernel0 (6M) + kernel1 (6M) = 12 MiB for ImmortalWrt FIT
 			 * (typical gzip FIT is 4.5..5.5 MiB) while keeping OEM usercfg
 			 * (9M, used by zte-pon-calibrate fallback) untouched and read-only.
 			 * All partitions remain read-only until U-Boot bootm/FIT format

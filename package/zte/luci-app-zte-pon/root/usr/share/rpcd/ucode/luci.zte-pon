@@ -829,7 +829,7 @@ function build_bind_context() {
 }
 
 function read_fttr_slave_status() {
-	/* Joining a ZWRT FTTR master is automatic (zmesh-agent FTTR adopt): the
+	/* Joining a ImmortalWrt FTTR master is automatic (zmesh-agent FTTR adopt): the
 	 * unit is an FTTR slave when its PON port is on and zmesh marks it as
 	 * an FTTR slave or agent (legacy zte_mesh agent role as fallback), and
 	 * joined while the PON port is a port of the LAN bridge. */

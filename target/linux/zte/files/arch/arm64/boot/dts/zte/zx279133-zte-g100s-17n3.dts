@@ -2,9 +2,9 @@
 /*
  * Device Tree for ZTE ZXEN G100S-17N3 / G100P-17N3 with 512 MiB SPI-NAND
  *
- * Board description ported from the Heroicus ZWRT-G100S-17N3 fork
+ * Board description ported from the Heroicus ImmortalWrt-G100S-17N3 fork
  * (zx279133-zte-g100s-17n3.dts at v1.4.4, GPL-2.0-only), 512 MiB part only,
- * with ZWRT-Mod FTTR mini-OLT wiring (same as zx279133-zte-g7615av5.dts).
+ * with ImmortalWrt-Mod FTTR mini-OLT wiring (same as zx279133-zte-g7615av5.dts).
  * G100S and the 512 MiB G100P share this file; the 256 MiB G100P does not.
  *
  *  - SoC:      ZX279133 (133s Secure Boot), 512 MiB DDR3, ttyAMA0 @ 115200

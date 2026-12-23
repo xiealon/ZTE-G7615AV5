@@ -291,7 +291,7 @@ enum zte_mcast_gem {
 };
 
 enum zte_mgmt_vlan {
-	ZTE_MGMT_VLAN_AUTO	= 0, /* only behind a ZWRT FTTR master */
+	ZTE_MGMT_VLAN_AUTO	= 0, /* only behind a ImmortalWrt FTTR master */
 	ZTE_MGMT_VLAN_OFF	= 1, /* never */
 	ZTE_MGMT_VLAN_ANY	= 2, /* any OLT's IP host provisioning */
 };
@@ -305,7 +305,7 @@ enum zte_mgmt_mode {
 /* Management host the OLT provisioned: ME 134 + ME 47 tp_type 4 + ME 84 */
 struct zte_mgmt_state {
 	uint8_t mode; /* enum zte_mgmt_mode */
-	bool trusted; /* the OLT is a ZWRT FTTR master: input open on the host */
+	bool trusted; /* the OLT is a ImmortalWrt FTTR master: input open on the host */
 	uint16_t vid;
 	uint16_t iphost_eid;
 	uint8_t ip[4];
@@ -376,7 +376,7 @@ struct zte_uci_cfg {
 	bool olt_time; /* set the clock from the OLT */
 	bool olt_time_utc; /* interpret OLT Synchronize Time as UTC */
 	uint8_t mgmt_vlan; /* enum zte_mgmt_vlan, pon.main.mgmt_vlan */
-	/* The LOID reported to a ZWRT FTTR master instead of the carrier one
+	/* The LOID reported to a ImmortalWrt FTTR master instead of the carrier one
 	 * (pon.main.fttr_loid / fttr_loid_password). Only with fttr_slave on:
 	 * the OLT-G equipment ID alone is set by whoever runs the OLT.
 	 */
@@ -571,7 +571,7 @@ struct zte_pond_ctx {
 	char olt_vendor_id[8];
 	char olt_equipment_id[24];
 	char olt_version[18];
-	/* The OLT set OLT-G equipment ID "ZWRT-FTTR" since the ONU entered O5.
+	/* The OLT set OLT-G equipment ID "ImmortalWrt-FTTR" since the ONU entered O5.
 	 * Unlike olt_equipment_id it survives the OLT's own MIB reset.
 	 */
 	bool olt_is_zwrt_fttr;

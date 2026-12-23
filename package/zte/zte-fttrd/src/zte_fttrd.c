@@ -1188,7 +1188,7 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 				(uint32_t)(o->auth_retry_mono - mono_now) : 0U);
 		blobmsg_add_u8(&b, "service_open", fttr_onu_service_open(&g_ctx, o));
 		blobmsg_add_u32(&b, "omci_gem", o->omci_gem);
-		/* ZWRT marker probe; the MAC is that of the slave's PON netdev */
+		/* ImmortalWrt marker probe; the MAC is that of the slave's PON netdev */
 		blobmsg_add_u8(&b, "zwrt", o->omci_zwrt_known && o->omci_zwrt_last);
 		if (o->omci_zwrt_known && o->omci_zwrt_last) {
 			static const uint8_t no_mac[6];

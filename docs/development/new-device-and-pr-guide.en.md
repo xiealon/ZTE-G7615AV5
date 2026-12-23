@@ -18,7 +18,7 @@ This document defines the unified engineering standards and acceptance gates for
 | :--- | :--- | :--- |
 | **Green Lane**<br>*(Community board drop-in, fast-track review)* | Standalone board `.dts` + `image/boards/community/<vendor>_<model>.mk` (or `target/linux/zx279131/image/boards/*.mk`; optional `docs/flashing/ttl-flash-<model>.md`, `README.md`, `README.en.md`) | Wildcard-loaded with zero edits to shared `Config.in` or `pon-onus.mk`. If a new peripheral (new BOSA calibration, PHY/SerDes table, or generic helper) is required, extend shared modules via **generic DT properties** in a separate commit — **never hardcode `board_name` checks**. Attach OEM hardware evidence. |
 | **Yellow Lane**<br>*(Userspace packages & LuCI)* | `package/zte/*`, `package/fxfall/*`, `package/zx279131/*`, `feeds/luci/*` | Respect the **7-package × 9 standalone native ELF** boundaries (never copy `.c` files across packages, never re-bundle business logic into `zte-core`, zero `libm` in hot-path commands/daemons); C11 builds must pass `-Wall -Wextra -ffunction-sections -fdata-sections -Wl,--gc-sections` with zero warnings. |
-| **Red Lane**<br>*(Kernel patches, shared `.dtsi`, `ZFP` microcode, `base-files`)* | `target/linux/zte/patches-7.3/*`, `*.dtsi`, `config-7.3`, `target/linux/zte/base-files/*`, `include/*` | Open an Issue explaining root cause first when non-trivial. All patches must apply with **`100% 0-offset / 0-fuzz`** (`patch -p1 -F0`), fixes to existing ZTE drivers must be **folded back into their owning patch** (no stacked `7xx-fix-*` fragments), and any PPU microcode touch must pass the full **`ZFP` `Register → Arm → Scrub` lifecycle** and `zwrt-ppu-selftest --all` (`FAIL=0`). |
+| **Red Lane**<br>*(Kernel patches, shared `.dtsi`, `ZFP` microcode, `base-files`)* | `target/linux/zte/patches-7.3/*`, `*.dtsi`, `config-7.3`, `target/linux/zte/base-files/*`, `include/*` | Open an Issue explaining root cause first when non-trivial. All patches must apply with **`100% 0-offset / 0-fuzz`** (`patch -p1 -F0`), fixes to existing ZTE drivers must be **folded back into their owning patch** (no stacked `7xx-fix-*` fragments), and any PPU microcode touch must pass the full **`ZFP` `Register → Arm → Scrub` lifecycle** and `immortalwrt-ppu-selftest --all` (`FAIL=0`). |
 
 ---
 
@@ -136,6 +136,6 @@ make target/linux/compile -j$(nproc) V=s
 On real hardware, attach the output of:
 
 ```bash
-zwrt-ppu-selftest --all
-zwrt-ppu-selftest --all --json
+immortalwrt-ppu-selftest --all
+immortalwrt-ppu-selftest --all --json
 ```

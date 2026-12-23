@@ -101,8 +101,8 @@ cat /etc/os-release
 mount
 ubinfo -a
 dmesg | grep -Ei 'ubi|ecc|jffs2|disabling irq'
-zwrt-ppu-selftest --all
-zwrt-ppu-selftest --all --json
+immortalwrt-ppu-selftest --all
+immortalwrt-ppu-selftest --all --json
 ```
 
 设置管理密码。确认临时引导项已撤销，先普通重启，系统稳定后执行 `sync`，再断电约 15 秒重新上电。两次都应能直接从闪存启动，复查挂载、管理页、LAN 和无线状态。光纤断开时自检通过不能证明光业务可用。

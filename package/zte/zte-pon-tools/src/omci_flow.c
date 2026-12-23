@@ -297,12 +297,12 @@ bool zte_pon_mc_flow_in_use(const struct zte_pond_ctx *ctx,
 	 * Before pon joins br-lan, zte-meshd listens on bare pon for IEEE 1905.1
 	 * CTRL_ANNOUNCE frames carried over the FTTR mini-OLT untagged multicast /
 	 * broadcast GEMs (0x0ffd / 0x0ffe). zte-fttrd sets ME 131 equipment ID to
-	 * "ZWRT-FTTR" at step 0 and provisions 0x0ffd / 0x0ffe with ZTE_PON_VLAN_UNSPEC.
-	 * Gate strictly on ZWRT-FTTR so carrier ISP OLTs keep full IPTV storm filtering.
+	 * "ImmortalWrt-FTTR" at step 0 and provisions 0x0ffd / 0x0ffe with ZTE_PON_VLAN_UNSPEC.
+	 * Gate strictly on ImmortalWrt-FTTR so carrier ISP OLTs keep full IPTV storm filtering.
 	 */
 	if ((f->uni_vid == ZTE_PON_VLAN_UNTAGGED ||
 	     f->uni_vid == ZTE_PON_VLAN_UNSPEC) &&
-	    (strncmp(ctx->olt_equipment_id, "ImmortalWrt-FTTR", 16) == 0 || strncmp(ctx->olt_equipment_id, "ZWRT-FTTR", 9) == 0))
+	    (strncmp(ctx->olt_equipment_id, "ImmortalWrt-FTTR", 16) == 0 || strncmp(ctx->olt_equipment_id, "ImmortalWrt-FTTR", 9) == 0))
 		return true;
 
 	/*
@@ -1242,7 +1242,7 @@ void zte_omci_resolve_flows(struct zte_pond_ctx *ctx)
 								   &vid, 1U, vid)) {
 						if (bps[nbp].tp_type == 6U)
 							add_vid_unique(ctx->mcast_vids, &ctx->mcast_vid_cnt, 16U, vid);
-						/* A ZWRT master's management VLAN (IP host port) is not
+						/* A ImmortalWrt master's management VLAN (IP host port) is not
 						 * a service VLAN: keep it out of the status and IPTV hints
 						 */
 						else if (!(bps[nbp].tp_type == 4U && ctx->olt_is_zwrt_fttr))
@@ -2017,7 +2017,7 @@ void zte_omci_resolve_flows(struct zte_pond_ctx *ctx)
  * a VID list. The VID is the one of the first filter entry. This adds no flow:
  * only ANI bridge ports make flows, and the bridge's wildcard PASS flow already
  * carries the tagged VID. (A tp_type 4 port does count as a UNI port in
- * bridge_uni_untagged_only(); the ZWRT master's model has no UNI ME 84.)
+ * bridge_uni_untagged_only(); the ImmortalWrt master's model has no UNI ME 84.)
  * ME 134 attr 1 bit 0x01 selects DHCP; otherwise attrs 4..6 give a static
  * address, which needs a non-zero address and mask.
  */

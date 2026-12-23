@@ -267,7 +267,7 @@ int zx201_olt_diag(void)
 
 /*
  * Global URX counters for diagnosing a slave the receiver does not hear
- * (fxfall/ZWRT#323). Fields as in g_ponmac_gpon_urx_*_reg / gpon_urx_tab:
+ * (fxfall/ImmortalWrt#323). Fields as in g_ponmac_gpon_urx_*_reg / gpon_urx_tab:
  * all RO and free running (the daemon reads 0x030234 every poll and it keeps
  * counting), so only differences mean something. The 8-bit fields can wrap
  * within one poll: there only "moved or not" is safe to read.

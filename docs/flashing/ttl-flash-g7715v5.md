@@ -114,7 +114,7 @@
 - **USB（xHCI）**：`&usb2`（`0x15008000`）与 `&usb3`（`0x15010000`）均已开启，`/sys/bus/usb/devices` 注册 4 个 root hub（`1-0..4-0`），实机插入 U 盘枚举通过（`usb-storage 2-1:1.0`、`uas` 注册）。
 - **面板与后置指示灯（13 颗直连 `gpio-leds`）**：原厂固件无 `ex_gpio.ko` 移位寄存器，全部 13 颗灯均为 SoC 直连 `GPIO_ACTIVE_LOW`（仅光信号 LOS 为红色，其余 12 颗均为绿色），已逐颗实机点亮确认并替换原 `panel-leds` 移位寄存器节点：
   - `green:power`（`gpio1.10` / 538，`led-boot/failsafe/running/upgrade` 别名）、`green:pon`（`gpio3.0` / 560）、`red:los`（`gpio1.11` / 539）、`green:net`（`gpio1.12` / 540）、`green:fttr`（`gpio3.5` / 565）、`green:wlan`（`gpio0.6` / 518，`phy0radio`）、`green:wps`（`gpio3.2` / 562）、`green:usb`（`gpio2.15` / 559，`usbport` 监听 `&usb2_port1`/`&usb3_port1`）、`green:phone`（`gpio1.6` / 534）、`green:lan1..4`（`gpio4.2` / 578、`gpio4.5` / 581、`gpio4.4` / 580、`gpio4.3` / 579，`01_leds`/`99-zte-leds-sync` 自动绑定 `netdev` `link tx rx`）。
-- **硬件加速自检**：`zwrt-ppu-selftest --all` 实测 `PASS=9 FAIL=0 SKIP=0`。
+- **硬件加速自检**：`immortalwrt-ppu-selftest --all` 实测 `PASS=9 FAIL=0 SKIP=0`。
 - **救砖**：TTL + TFTP 重写 `mtd6`（`flash_erase` 整段 + `nandwrite -p`）；UBI 分区用 `ubiformat` 重建。
 
 PON 使用注意：

@@ -142,7 +142,7 @@ enum omci_prov_phase {
 	OMCI_PROV_UPLOAD_NEXT,
 	OMCI_PROV_CONFIG,
 	/* LOID authentication, ahead of the MIB reset (non-legacy modes only) */
-	OMCI_PROV_OLTG,		/* OLT-G first: a ZWRT slave then reports its FTTR LOID */
+	OMCI_PROV_OLTG,		/* OLT-G first: a ImmortalWrt slave then reports its FTTR LOID */
 	OMCI_PROV_AUTH_LOID,
 	OMCI_PROV_AUTH_PW,
 	OMCI_PROV_AUTH_SET,
@@ -185,7 +185,7 @@ static void omci_bridge_port(struct omci_req *r, uint16_t inst, uint8_t port,
 	r->c[11] = 1U;		/* LLC encapsulation */
 }
 
-/* OLT-G: the equipment ID lets a ZWRT slave recognise a ZWRT master. The
+/* OLT-G: the equipment ID lets a ImmortalWrt slave recognise a ImmortalWrt master. The
  * vendor stays the one a factory slave expects.
  */
 static void omci_oltg_req(struct omci_req *r)
@@ -202,9 +202,9 @@ static void omci_oltg_req(struct omci_req *r)
 /* Request number "step" of the service model the factory master builds for its
  * slaves: one transparent MAC bridge that joins every LAN port, the VEIP and
  * the GEM ports. There is no VLAN filter, so tagged frames pass as they are.
- * With the management VLAN on, a ZWRT slave's IP host joins the bridge on its
+ * With the management VLAN on, a ImmortalWrt slave's IP host joins the bridge on its
  * own port, which alone carries a VLAN filter (the management VID). The UNI, VEIP
- * and ANI ports keep no filter and there is no ME 171: a ZWRT slave would turn
+ * and ANI ports keep no filter and there is no ME 171: a ImmortalWrt slave would turn
  * those into flows that take the user LAN's untagged and tagged traffic.
  * Returns false past the last step.
  */
@@ -372,7 +372,7 @@ static bool omci_cfg_step(const struct fttr_onu *onu, unsigned int step,
 		}
 	}
 
-	/* Management VLAN. None of it is needed for user traffic. Only a ZWRT
+	/* Management VLAN. None of it is needed for user traffic. Only a ImmortalWrt
 	 * slave that asks for it gets it: the marker probe comes first, and a
 	 * stock slave (no answer, or a refusal) is left as it is. The IP host
 	 * is switched on last, and only once its port and VLAN filter exist:
@@ -594,7 +594,7 @@ static void omci_prov_learn(struct fttr_onu *onu, const uint8_t c[32])
 			onu->omci_veip = inst;
 		onu->omci_has_veip = true;
 		break;
-	case 134U: /* IP host config data; a ZWRT slave has instance 1 */
+	case 134U: /* IP host config data; a ImmortalWrt slave has instance 1 */
 		if (!onu->omci_has_iphost || inst < onu->omci_iphost)
 			onu->omci_iphost = inst;
 		onu->omci_has_iphost = true;
@@ -643,8 +643,8 @@ static uint8_t omci_mgmt_state_settled(const struct fttr_onu *onu)
 	return FTTR_MGMT_FAILED;
 }
 
-/* Reply to the ZWRT marker probe, c == NULL when it went unanswered. The
- * attributes come in mask order: "ZWRT", capabilities, MAC.
+/* Reply to the ImmortalWrt marker probe, c == NULL when it went unanswered. The
+ * attributes come in mask order: "ImmortalWrt", capabilities, MAC.
  */
 static void omci_zwrt_probe_done(struct fttr_onu *onu, const uint8_t *c)
 {
@@ -652,7 +652,7 @@ static void omci_zwrt_probe_done(struct fttr_onu *onu, const uint8_t *c)
 	unsigned int off = 7U;
 
 	onu->omci_zwrt_done = true;
-	if (c && c[0] == 0U && (mask & 0x8000U) && !memcmp(&c[3], "ZWRT", 4)) {
+	if (c && c[0] == 0U && (mask & 0x8000U) && !memcmp(&c[3], "ImmortalWrt", 4)) {
 		onu->omci_is_zwrt = true;
 		if (mask & 0x4000U) {
 			onu->omci_zwrt_caps = get16(&c[off]);
@@ -678,12 +678,12 @@ static void omci_zwrt_probe_done(struct fttr_onu *onu, const uint8_t *c)
 		return;
 	}
 
-	/* A ZWRT slave that answered before: lost frames, not a stock slave */
+	/* A ImmortalWrt slave that answered before: lost frames, not a stock slave */
 	if (!c && onu->omci_zwrt_known && onu->omci_zwrt_last) {
 		onu->omci_mgmt_state = FTTR_MGMT_FAILED;
 		if (!onu->omci_zwrt_logged) {
 			onu->omci_zwrt_logged = true;
-			fprintf(stderr, "zte-fttrd: onu=%u ZWRT slave did not answer the probe: no management VLAN this run\n",
+			fprintf(stderr, "zte-fttrd: onu=%u ImmortalWrt slave did not answer the probe: no management VLAN this run\n",
 				onu->onu_id);
 		}
 		return;
@@ -691,7 +691,7 @@ static void omci_zwrt_probe_done(struct fttr_onu *onu, const uint8_t *c)
 
 	/* A stock slave refuses the unknown ME or ignores it. Remembered either
 	 * way, so a management VLAN change never resets a stock slave's MIB; a
-	 * ZWRT slave that lost the probe is found again on its next
+	 * ImmortalWrt slave that lost the probe is found again on its next
 	 * provisioning.
 	 */
 	onu->omci_zwrt_known = true;
@@ -701,7 +701,7 @@ static void omci_zwrt_probe_done(struct fttr_onu *onu, const uint8_t *c)
 	onu->omci_mgmt_state = FTTR_MGMT_STOCK;
 	if (!onu->omci_zwrt_logged) {
 		onu->omci_zwrt_logged = true;
-		fprintf(stderr, "zte-fttrd: onu=%u is not a ZWRT slave%s: no management VLAN\n",
+		fprintf(stderr, "zte-fttrd: onu=%u is not a ImmortalWrt slave%s: no management VLAN\n",
 			onu->onu_id, c ? "" : " (no answer to the probe)");
 	}
 }
@@ -803,7 +803,7 @@ static void omci_auth_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 
 	switch (onu->prov_phase) {
 	case OMCI_PROV_OLTG:
-		/* Only a ZWRT slave cares; a refusal does not stop the check */
+		/* Only a ImmortalWrt slave cares; a refusal does not stop the check */
 		if (c[0] != 0U)
 			fprintf(stderr, "zte-fttrd: onu=%u OLT-G set result %u\n",
 				onu->onu_id, c[0]);
@@ -1289,7 +1289,7 @@ void omci_olt_mgmt_changed(struct fttr_ctx *ctx)
 		if (!o->omci_has_iphost && (o->prov_phase == OMCI_PROV_IDLE ||
 					    o->prov_phase == OMCI_PROV_CONFIG))
 			continue;
-		/* Same for a stock slave and a ZWRT slave that wants no
+		/* Same for a stock slave and a ImmortalWrt slave that wants no
 		 * management host, as its last probe answer said
 		 */
 		if (o->omci_zwrt_known &&

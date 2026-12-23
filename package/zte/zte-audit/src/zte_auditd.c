@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * zte-auditd: ZWRT ZX279133/ZX279132 NPU-Coordinated Zero-Polling Audit Daemon
+ * zte-auditd: ImmortalWrt ZX279133/ZX279132 NPU-Coordinated Zero-Polling Audit Daemon
  *
  * Wakes strictly via poll(EPOLLIN) on /dev/zx279133-ctl (0% idle CPU),
  * aggregates 160-byte kernel L7 behavior records in bounded static memory,

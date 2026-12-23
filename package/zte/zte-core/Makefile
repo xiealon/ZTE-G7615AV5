@@ -13,19 +13,19 @@ include $(INCLUDE_DIR)/package.mk
 define Package/zte-core
   SECTION:=utils
   CATEGORY:=Utilities
-  TITLE:=ZWRT ZX279133/ZX279132 SDK, PPU Self-Test & Compat Shim
+  TITLE:=ImmortalWrt ZX279133/ZX279132 SDK, PPU Self-Test & Compat Shim
   DEPENDS:=@TARGET_zte_zx279133 +zte-client-limits +zte-wan-ports
 endef
 
 define Package/zte-core/description
-  Minimal libztecore.a static SDK, /usr/sbin/zwrt-ppu-selftest hardware
+  Minimal libztecore.a static SDK, /usr/sbin/immortalwrt-ppu-selftest hardware
   verification suite, and ~8 KiB execv compatibility shim for legacy scripts.
 endef
 
 define Package/zte-client-limits
   SECTION:=utils
   CATEGORY:=Utilities
-  TITLE:=ZWRT ZX279133/ZX279132 Per-Client Hardware Rate Limiter CLI
+  TITLE:=ImmortalWrt ZX279133/ZX279132 Per-Client Hardware Rate Limiter CLI
   DEPENDS:=@TARGET_zte_zx279133 +kmod-zte-fnoffload
 endef
 
@@ -37,7 +37,7 @@ endef
 define Package/zte-wan-ports
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=ZWRT ZX279133/ZX279132 WAN/LAN Hardware Port Role Synchronizer
+  TITLE:=ImmortalWrt ZX279133/ZX279132 WAN/LAN Hardware Port Role Synchronizer
   DEPENDS:=@TARGET_zte_zx279133 +kmod-zte-npu
 endef
 
@@ -76,7 +76,7 @@ endef
 define Package/zte-core/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/zte-core $(1)/usr/sbin/zte-core
-	$(INSTALL_BIN) ./files/usr/sbin/zwrt-ppu-selftest $(1)/usr/sbin/zwrt-ppu-selftest
+	$(INSTALL_BIN) ./files/usr/sbin/immortalwrt-ppu-selftest $(1)/usr/sbin/immortalwrt-ppu-selftest
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
 	$(INSTALL_DATA) ./files/etc/hotplug.d/iface/40-zx279133-encaplimit $(1)/etc/hotplug.d/iface/40-zx279133-encaplimit
 endef

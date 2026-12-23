@@ -295,7 +295,7 @@ zmesh_err_t zmesh_wsc_build_m2_cmdu(struct zmesh_wsc_session *sess,
  * WSC TLV per entry of intents[0..n), all with RF Bands rf_bands: the
  * agent learns intents[i] as SSID index i of that band. Long streams go
  * out through a fragmenting sender; each WSC TLV is at most 768 bytes.
- * manufacturer: WSC Manufacturer of every M2, NULL or "" for "ZWRT".
+ * manufacturer: WSC Manufacturer of every M2, NULL or "" for "ImmortalWrt".
  */
 zmesh_err_t zmesh_wsc_build_m2_tlvs(struct zmesh_wsc_session *sess,
 				    const uint8_t ruid[6],

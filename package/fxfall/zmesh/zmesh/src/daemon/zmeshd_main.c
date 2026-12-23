@@ -4042,7 +4042,7 @@ static bool wsc_peer_is_zte(const struct zmeshd_state *st, const uint8_t src_mac
 
 	if (strncasecmp(st->wsc_sess.peer_vendor, "ZTE", 3U) == 0)
 		return true;
-	/* ZTE OUI vendor TLV in the M1 CMDU (not a ZWRT "ZML2" one) */
+	/* ZTE OUI vendor TLV in the M1 CMDU (not a ImmortalWrt "ZML2" one) */
 	vt = tlvs ? zmesh_tlv_find_vendor(tlvs, zte_oui) : NULL;
 	if (vt && !(vt->len >= 7U && memcmp(vt->val + 3, "ZML2", 4U) == 0))
 		return true;
@@ -4057,7 +4057,7 @@ static bool wsc_peer_is_zte(const struct zmeshd_state *st, const uint8_t src_mac
  * (strcmp) an entry of its ZTE manufacturer list, which holds its own
  * manufacturer; with any other value it skips the vendor phase and
  * enables its SSIDs by default. So echo the agent's own M1 Manufacturer;
- * when the M1 carried none, or zte_acd is off, keep "ZWRT" (NULL).
+ * when the M1 carried none, or zte_acd is off, keep "ImmortalWrt" (NULL).
  */
 static const char *wsc_m2_manufacturer(const struct zmeshd_state *st)
 {

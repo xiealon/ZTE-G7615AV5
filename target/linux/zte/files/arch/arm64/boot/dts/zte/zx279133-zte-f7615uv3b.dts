@@ -40,7 +40,7 @@
  *              HIFs & 32 MiB WOE offload window @ 0x93000000 enabled).
  *  - Unadapted subsystems:
  *              * FTTR downstream optical port (OEM netdev "mini-olt"): no
- *                open-source mini-OLT driver in ZWRT; omitted without
+ *                open-source mini-OLT driver in ImmortalWrt; omitted without
  *                placeholder bindings.
  *              * Front-panel status LEDs / buttons: LAN1..LAN4 socket LEDs are
  *                verified on gpio4.2..gpio4.5 (active-low); PON/LOS/WLAN lamps

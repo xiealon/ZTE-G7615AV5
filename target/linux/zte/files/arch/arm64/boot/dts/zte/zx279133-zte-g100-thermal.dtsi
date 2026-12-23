@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /*
  * Passive CPU cooling for the ZTE G100 boards, ported from the Heroicus
- * ZWRT-G100S-17N3 fork (GPL-2.0-only).
+ * ImmortalWrt-G100S-17N3 fork (GPL-2.0-only).
  *
  * Only G100 boards include this file. The PVT sensor already backs
  * soc-thermal in zx279133-xgpon-onu.dtsi; this adds trips and binds the

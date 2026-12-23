@@ -422,7 +422,7 @@
 	 * Optical path MUX (sw_gpio = gpio0.14 from the stock DCMG150
 	 * zxic,pon-plat node).  Hardware-measured polarity: on a stock unit
 	 * registered O5 with GTC frames incrementing, sw_gpio reads physical
-	 * LOW (0x10d10014 = 0x2041, bit14 clear); the same ZWRT board in XGPON
+	 * LOW (0x10d10014 = 0x2041, bit14 clear); the same ImmortalWrt board in XGPON
 	 * mode drives it LOW and shows Rx power, while driving it HIGH in GPON
 	 * mode left the ZX279511 A2 Rx-power bytes (0x60..0x69) all zero and
 	 * PLOAM rx stuck at 0.  The PON driver asserts gpon_mux (true) for

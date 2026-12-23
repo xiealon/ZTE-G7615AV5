@@ -2,7 +2,7 @@
 
 - **适用机型**：中国移动 FXM6000（繁星智算 FTTR Wi-Fi 6 主网关，`ZX279133`，`256 MiB` 并行 Denali NAND）
 - **Target Profile**：`cmcc_fxm6000`
-- **持久化方案**：**`zxboot-ubi` 双段拼接 UBI（方案 A）** — 原厂 `zxboot` 免改 U-Boot 环境变量（注：**当前主线 `cmcc_fxm6000.mk` 默认设置 `IMAGES :=` 仅编译产出 `initramfs.itb` 内存引导包**，待真机持久化与 `zwrt-ppu-selftest` 回报确认后放开 `squashfs-sysupgrade.bin`）
+- **持久化方案**：**`zxboot-ubi` 双段拼接 UBI（方案 A）** — 原厂 `zxboot` 免改 U-Boot 环境变量（注：**当前主线 `cmcc_fxm6000.mk` 默认设置 `IMAGES :=` 仅编译产出 `initramfs.itb` 内存引导包**，待真机持久化与 `immortalwrt-ppu-selftest` 回报确认后放开 `squashfs-sysupgrade.bin`）
 - **已确认硬件事实**（来自原厂 U-Boot `V6F4.AA1.02` 的 `printenv` / `mtd list`、原厂备份 DTB/内核/`kmodule`/脚本与运行中 RAM 镜像实测）：
   - SoC：`ZTE ZXIC ZX279133`（双核 Cortex-A53），串口 `ttyAMA0 @ 115200 8N1`
   - 内存：`512 MiB` DDR（平台默认内存节点 `0x80000000..0xa0000000`）

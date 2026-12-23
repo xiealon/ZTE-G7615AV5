@@ -572,7 +572,7 @@ static void set_ascii(struct zte_omci_me *e, uint8_t idx, const char *s)
 }
 
 /*
- * LOID and password to report. Behind a ZWRT FTTR master (it said so in OLT-G
+ * LOID and password to report. Behind a ImmortalWrt FTTR master (it said so in OLT-G
  * this session) the FTTR LOID is reported, but only when this ONU was made an
  * FTTR slave locally (pon.main.fttr_slave '1', default '0'): any OLT can send
  * that equipment ID, and the carrier LOID must never be swapped on its word
@@ -1998,11 +1998,11 @@ static size_t resp_result_only(struct zte_pond_ctx *ctx, uint16_t tci,
 }
 
 /*
- * ZWRT FTTR slave marker, vendor-specific ME 65450 instance 0, read-only.
- * Answered to Get only when the OLT is a ZWRT FTTR master. It is not in the
+ * ImmortalWrt FTTR slave marker, vendor-specific ME 65450 instance 0, read-only.
+ * Answered to Get only when the OLT is a ImmortalWrt FTTR master. It is not in the
  * MIB: the MIB upload never shows it, and every other action, or a Get from
  * another OLT, gets the answer of any unknown ME.
- *   attr 1: "ZWRT"
+ *   attr 1: "ImmortalWrt"
  *   attr 2: capability bits, bit 0 = the management VLAN host is wanted
  *   attr 3: MAC of the PON netdev (pon.<vid> inherits it), zero if unknown
  */
@@ -2024,7 +2024,7 @@ static size_t zwrt_marker_get(struct zte_pond_ctx *ctx, uint16_t tci,
 	body[0] = OMCI_RES_SUCCESS;
 	put_be16(&body[1], mask);
 	if (mask & attr_bit(1)) {
-		memcpy(&body[3U + vlen], "ZWRT", 4U);
+		memcpy(&body[3U + vlen], "ImmortalWrt", 4U);
 		vlen += 4U;
 	}
 	if (mask & attr_bit(2)) {
@@ -2526,15 +2526,15 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 								   sizeof(ctx->olt_equipment_id));
 						/* Before the master reads the LOID */
 						ctx->olt_is_zwrt_fttr =
-							(strcmp(ctx->olt_equipment_id, "ImmortalWrt-FTTR") == 0 || strcmp(ctx->olt_equipment_id, "ZWRT-FTTR") == 0);
+							(strcmp(ctx->olt_equipment_id, "ImmortalWrt-FTTR") == 0 || strcmp(ctx->olt_equipment_id, "ImmortalWrt-FTTR") == 0);
 						if (ctx->olt_is_zwrt_fttr && !claimed &&
 						    !ctx->cfg.fttr_slave)
 							zte_pond_log_event(ctx, "auth",
-									   "OLT says it is a ZWRT FTTR master, but fttr_slave is off: keeping the carrier LOID");
+									   "OLT says it is a ImmortalWrt FTTR master, but fttr_slave is off: keeping the carrier LOID");
 						if (use_fttr_loid(ctx) != was) {
 							refresh_loid_attrs(ctx);
 							zte_pond_log_event(ctx, "auth",
-									   "OLT is %sa ZWRT FTTR master: reporting the %s LOID",
+									   "OLT is %sa ImmortalWrt FTTR master: reporting the %s LOID",
 									   use_fttr_loid(ctx) ? "" : "not ",
 									   use_fttr_loid(ctx) ? "FTTR" : "carrier");
 						}
