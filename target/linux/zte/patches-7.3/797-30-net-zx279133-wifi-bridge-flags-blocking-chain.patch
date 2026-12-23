@@ -1,0 +1,137 @@
+From: ZWRT-Mod <dev@zwrt.local>
+Subject: [PATCH] net: zx279133: wifi: get bridge port flag changes from the blocking chain
+
+A change of isolated, hairpin or multicast_to_unicast on a Wi-Fi bridge port
+never reached the hardware slot. The handler waits for
+SWITCHDEV_ATTR_ID_PORT_BRIDGE_FLAGS but was registered with
+register_switchdev_notifier(). br_switchdev_set_port_flag() only sends
+PORT_PRE_BRIDGE_FLAGS on that atomic chain. PORT_BRIDGE_FLAGS goes through
+switchdev_port_attr_set(), which calls the blocking chain.
+
+So a slot only had the flags it read in zx279133_wifi_bind_dev(), which runs
+on netdev events. On "wifi reload" hostapd creates the BSS, adds it to the
+bridge and brings it up, and the port still has its default flags at each of
+these events. netifd then finds the interface in the bridge and only writes
+the flags through sysfs, which raises no netdev event. The slot stayed at
+"----" and two clients of an SSID that had just got isolate=1 still reached
+each other in hardware. After wifi down/up netifd adds the port again and
+sets the flags before the interface comes up, so NETDEV_UP picked them up.
+
+Register on the blocking chain. The bridge calls it with RTNL held, from the
+switchdev deferred work. This serves both backends: the QCA one takes
+datapath_lock there, as it does for netdev events, and would not have been
+allowed to on the atomic chain.
+
+Handle the MTK event under zx279133_wifi_reg_lock: mt76 also binds without
+RTNL, and such a bind could store old flags over the new ones. Register
+before the netdev notifier, which binds the VAPs that already exist, so that
+no change is missed in between.
+
+What follows a change is as before: wifi_sync_work rewrites the slot (SDT
+0x65, read for every frame) and then resets the offloaded flows, after the
+l2br resync if isolated changed.
+
+The FTTR notifier (FDB events, atomic chain) and the host and multicast ones
+(blocking chain) are on the right chain.
+
+Checked in a UML 7.3.10 kernel with lockdep: these handlers on a real bridge
+port, slots and hardware stubbed. With the old registration the slot stays at
+its default flags, with this one it follows sysfs and netlink both ways. Not
+run on a device.
+
+Signed-off-by: ZWRT-Mod <dev@zwrt.local>
+---
+--- a/drivers/net/ethernet/zte/zx279133-wifi.c
++++ b/drivers/net/ethernet/zte/zx279133-wifi.c
+@@ -4208,9 +4208,18 @@ static void zx279133_mtk_woe_switchdev_e
+ 		return;
+ 
+ 	dev = switchdev_notifier_info_to_dev(&attr->info);
+-	if (!dev || zx279133_mtk_slot_dev_vport(eth, dev, NULL, NULL))
++	if (!dev)
+ 		return;
+ 
++	/*
++	 * mt76 also calls zx279133_wifi_bind_dev() without RTNL. Under this
++	 * lock a bind cannot store flags it read before this change on top of
++	 * the new ones, nor add the slot unseen.
++	 */
++	mutex_lock(&zx279133_wifi_reg_lock);
++	if (zx279133_mtk_slot_dev_vport(eth, dev, NULL, NULL))
++		goto unlock;
++
+ 	if (attr->attr->u.brport_flags.mask & BR_ISOLATED)
+ 		(void)zte_wifi_vport_set_isolate(
+ 			dev, !!(attr->attr->u.brport_flags.val & BR_ISOLATED));
+@@ -4222,8 +4231,15 @@ static void zx279133_mtk_woe_switchdev_e
+ 		(void)zte_wifi_vport_set_mc2uc(
+ 			dev, !!(attr->attr->u.brport_flags.val &
+ 				BR_MULTICAST_TO_UNICAST));
++unlock:
++	mutex_unlock(&zx279133_wifi_reg_lock);
+ }
+ 
++/*
++ * On the blocking chain, RTNL held: the bridge sends PORT_BRIDGE_FLAGS only
++ * there (the atomic chain gets PORT_PRE_BRIDGE_FLAGS and the FDB events), and
++ * the backends sleep here.
++ */
+ static int zx279133_wifi_switchdev_event(struct notifier_block *nb,
+ 					 unsigned long event, void *ptr)
+ {
+@@ -4638,8 +4654,8 @@ static void zx279133_wifi_cleanup_action
+ 	struct zx279133_eth *eth = data;
+ 	unsigned int i;
+ 
+-	unregister_switchdev_notifier(&eth->wifi_switchdev_nb);
+ 	unregister_netdevice_notifier(&eth->wifi_netdev_nb);
++	unregister_switchdev_blocking_notifier(&eth->wifi_switchdev_nb);
+ 	zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
+ 	if (rcu_access_pointer(zx279133_wifi_primary_eth) == eth) {
+ 		RCU_INIT_POINTER(zx279133_wifi_primary_eth, NULL);
+@@ -4818,22 +4834,19 @@ int zx279133_wifi_init(struct zx279133_e
+ 		return ret;
+ 	}
+ 
++	/*
++	 * Before the netdev notifier: that one binds the VAPs that already
++	 * exist, and no flag change may be missed after a bind.
++	 */
++	eth->wifi_switchdev_nb.notifier_call = zx279133_wifi_switchdev_event;
++	ret = register_switchdev_blocking_notifier(&eth->wifi_switchdev_nb);
++	if (ret)
++		goto err_rx_hook;
++
+ 	eth->wifi_netdev_nb.notifier_call = zx279133_wifi_netdev_event;
+ 	ret = register_netdevice_notifier(&eth->wifi_netdev_nb);
+-	if (ret) {
+-		zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
+-		RCU_INIT_POINTER(zx279133_wifi_primary_eth, NULL);
+-		return ret;
+-	}
+-
+-	eth->wifi_switchdev_nb.notifier_call = zx279133_wifi_switchdev_event;
+-	ret = register_switchdev_notifier(&eth->wifi_switchdev_nb);
+-	if (ret) {
+-		unregister_netdevice_notifier(&eth->wifi_netdev_nb);
+-		zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
+-		RCU_INIT_POINTER(zx279133_wifi_primary_eth, NULL);
+-		return ret;
+-	}
++	if (ret)
++		goto err_switchdev;
+ 
+ #ifdef CONFIG_DEBUG_FS
+ 	eth->wifi_debugfs = debugfs_create_file(
+@@ -4849,4 +4862,11 @@ int zx279133_wifi_init(struct zx279133_e
+ 
+ 	return devm_add_action_or_reset(eth->dev, zx279133_wifi_cleanup_action,
+ 					eth);
++
++err_switchdev:
++	unregister_switchdev_blocking_notifier(&eth->wifi_switchdev_nb);
++err_rx_hook:
++	zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
++	RCU_INIT_POINTER(zx279133_wifi_primary_eth, NULL);
++	return ret;
+ }

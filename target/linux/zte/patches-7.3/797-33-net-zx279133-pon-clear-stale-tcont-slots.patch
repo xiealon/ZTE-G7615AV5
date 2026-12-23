@@ -1,0 +1,69 @@
+From: ZWRT-Mod <dev@zwrt.local>
+Subject: [PATCH] net: zx279133: pon: clear stale T-CONT slots after an ONU-ID change
+
+The activation reset switches off the T-CONT slots after the light is gone. If
+a write does not get through then, the ONU goes on answering grants for the
+Alloc-ID of its old ONU-ID until the first flow apply writes all slots, about
+one second after O5. That Alloc-ID can belong to another ONU by then.
+
+Switch off the data slots again at Assign_ONU-ID, when downstream is there. Leave
+the slots alone that a PLOAM grant or flows[] owns, so that flows which were
+applied early are not cut off. The receive table of the GEM ports needs the same.
+
+Found by reading the code, a lost write was not seen. Not run on a device.
+
+Signed-off-by: ZWRT-Mod <dev@zwrt.local>
+---
+--- a/drivers/net/ethernet/zte/zx279133-pon.c
++++ b/drivers/net/ethernet/zte/zx279133-pon.c
+@@ -1751,6 +1751,7 @@
+ static void zx279133_pon_write_tcont(struct zx279133_pon *pon,
+ 				     unsigned int tcont_idx,
+ 				     u16 alloc_id, bool enable);
++static void zx279133_pon_clear_tconts(struct zx279133_pon *pon);
+ static void zx279133_pon_read_ugem_tx_cnt(struct zx279133_pon *pon,
+ 					  u16 gem_port, u32 *bytes, u32 *pkts);
+ static void zx279133_pon_mon_select_idempotent(void __iomem *reg,
+@@ -2197,6 +2198,7 @@
+ 				zx279133_pon_update_ack_mic(pon, 0);
+ 
+ 				zx279133_pon_write_tcont(pon, 0, new_id, true);
++				zx279133_pon_clear_tconts(pon);
+ 				zx279133_pon_cam_write(pon, new_id, 2);
+ 				zx279133_pon_ugem_write(pon, new_id, false);
+ 				writel(new_id, pon->pon_base + 0x59200);
+@@ -4080,6 +4082,26 @@
+ 		val = (val & 0x0000ffff) | (entry << 16);
+ 
+ 	writel(val, pon->pon_base + off);
++}
++
++/*
++ * Switch off every data T-CONT slot that neither a PLOAM grant nor flows[] owns.
++ * The reset does this too, but without downstream, and a slot that stays on
++ * answers grants for an Alloc-ID that can belong to another ONU by now.
++ */
++static void zx279133_pon_clear_tconts(struct zx279133_pon *pon)
++{
++	unsigned int s, i;
++
++	for (s = 1; s <= ARRAY_SIZE(pon->ploam_alloc_ids); s++) {
++		bool used = pon->ploam_alloc_ids[s - 1] != 0;
++
++		for (i = 0; i < pon->flow_count && !used; i++)
++			used = !pon->flows[i].multicast &&
++			       pon->flows[i].tcont_idx == s;
++		if (!used)
++			zx279133_pon_write_tcont(pon, s, 0, false);
++	}
+ }
+ 
+ /*
+@@ -6363,6 +6385,7 @@
+ 					writel(((u32)new_id << 20) | BIT(0),
+ 					       pon->pon_base + 0x90000);
+ 					zx279133_pon_write_tcont(pon, 0, new_id, true);
++					zx279133_pon_clear_tconts(pon);
+ 					zx279133_pon_cam_write(pon, new_id, 2);
+ 					zx279133_pon_ugem_write(pon, new_id, false);
+ 					writel(new_id, pon->pon_base + 0x140008);

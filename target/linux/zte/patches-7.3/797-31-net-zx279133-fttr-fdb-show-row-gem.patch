@@ -1,0 +1,43 @@
+From: ZWRT-Mod <dev@zwrt.local>
+Subject: [PATCH] net: zx279133: fttr: show the GEM port of the row in fttr-fdb
+
+With upstream in hardware the entries of a slave that went offline are kept
+and their rows point at GEM port 0x00ff, so nothing is sent to it.
+debugfs zx279133-fttr-fdb still printed the learned GEM port, as if the
+clients could be reached. Print what the row gets, zx279133_fttr_row_gem().
+
+The line format is unchanged. luci.zte_fttr and luci.zmesh parse it and match
+a client by onu= or by gem=, so they still find the slave.
+
+Not run on a device.
+
+Signed-off-by: ZWRT-Mod <dev@zwrt.local>
+---
+--- a/drivers/net/ethernet/zte/zx279133-fttr.c
++++ b/drivers/net/ethernet/zte/zx279133-fttr.c
+@@ -148,7 +148,7 @@
+ 				 const struct zx279133_fttr_fdb_entry *e)
+ {
+ 	return zx279133_fttr_entry_gone(eth, e) ? ZX279133_FTTR_GONE_GEM :
+-						  e->gemport;
++						  READ_ONCE(e->gemport);
+ }
+ 
+ static void zx279133_fttr_refresh_onu_mask_locked(struct zx279133_eth *eth)
+@@ -2131,6 +2131,7 @@
+ /*
+  * One line per FDB entry, for the management pages (which client sits behind
+  * which slave): "<mac> vid=<n> gem=0x<gem> onu=<id> age=<s> hw=<0|1>".
++ * gem is the one the row sends to: 0x00ff while the slave is out of service.
+  */
+ static int zx279133_fttr_fdb_debugfs_show(struct seq_file *s, void *unused)
+ {
+@@ -2147,7 +2148,7 @@
+ 
+ 			seq_printf(s, "%pM vid=%u gem=0x%04x onu=%u age=%u hw=%u\n",
+ 				   e->addr, READ_ONCE(e->vid),
+-				   READ_ONCE(e->gemport), READ_ONCE(e->onu_id),
++				   zx279133_fttr_row_gem(eth, e), READ_ONCE(e->onu_id),
+ 				   time_after(now, upd) ?
+ 				   jiffies_to_msecs(now - upd) / 1000U : 0U,
+ 				   READ_ONCE(e->zrow.words) ? 1U : 0U);
