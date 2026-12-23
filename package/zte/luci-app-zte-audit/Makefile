@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 include $(TOPDIR)/rules.mk
 
-LUCI_TITLE:=LuCI Support for ZWRT ZX279133/ZX279132 NPU Behavior Audit
+LUCI_TITLE:=LuCI Support for ImmortalWrt ZX279133/ZX279132 NPU Behavior Audit
 LUCI_DEPENDS:=@TARGET_zte_zx279133 +luci-base +zte-audit
 LUCI_PKGARCH:=all
 

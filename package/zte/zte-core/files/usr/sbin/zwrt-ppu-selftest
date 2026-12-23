@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# ZWRT Next v3.0 ZX279133 / ZX279132 Onboard PPU 4-Zone ZFP Automated Functional Self-Test
+# ImmortalWrt v3.0 ZX279133 / ZX279132 Onboard PPU 4-Zone ZFP Automated Functional Self-Test
 # Compatible with BusyBox ash (/bin/sh).
 
 set -u
@@ -110,12 +110,12 @@ if [ -d "$DBG" ] && ! grep -q " $DBG " /proc/mounts 2>/dev/null; then
 	mount -t debugfs debugfs "$DBG" 2>/dev/null || true
 fi
 
-# Auto-detect hardware & ZWRT Next v3.0 software profile
+# Auto-detect hardware & ImmortalWrt v3.0 software profile
 BOARD_NAME="unknown"
 [ -r /tmp/sysinfo/board_name ] && BOARD_NAME=$(cat /tmp/sysinfo/board_name 2>/dev/null)
 MODEL_STR="unknown"
 [ -r /proc/device-tree/model ] && MODEL_STR=$(tr -d '\0' </proc/device-tree/model 2>/dev/null)
-DISTRO_VER="ZWRT"
+DISTRO_VER="ImmortalWrt"
 if [ -r /etc/os-release ]; then
 	_pn=$(sed -n 's/^PRETTY_NAME="\([^"]*\)"/\1/p' /etc/os-release 2>/dev/null | head -n 1)
 	[ -n "$_pn" ] && DISTRO_VER="$_pn"

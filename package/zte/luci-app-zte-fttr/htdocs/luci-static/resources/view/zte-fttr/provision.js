@@ -228,7 +228,7 @@ return view.extend({
 			]);
 		});
 
-		/* 各从光猫的管理地址（ZWRT：管理子网租约；原厂：局域网租约，尽力匹配） */
+		/* 各从光猫的管理地址（ImmortalWrt：管理子网租约；原厂：局域网租约，尽力匹配） */
 		var mlSlaves = Array.isArray(ml.slaves) ? ml.slaves : null;
 		var aliasBySn = {};
 		onus.forEach(function(o) { if (o.sn) aliasBySn[o.sn] = o.alias; });
@@ -293,7 +293,7 @@ return view.extend({
 			var name = (s.onu_id >= 0 ? ('#' + s.onu_id + ' ') : '') + (aliasBySn[s.sn] || s.sn || '-');
 			return E('tr', {}, [
 				E('td', {}, [ E('div', {}, [ name ]), E('div', { 'style': 'color:var(--zfttr-muted);font-size:12px;' }, [ String(s.model || '-') ]) ]),
-				E('td', {}, s.zwrt ? api.pill('ok', 'ZWRT') : (s.kind === 'stock' ? api.pill('muted', '原厂') : api.pill('muted', '未识别'))),
+				E('td', {}, s.zwrt ? api.pill('ok', 'ImmortalWrt') : (s.kind === 'stock' ? api.pill('muted', '原厂') : api.pill('muted', '未识别'))),
 				E('td', {}, s.online ? mgStateText(s) : api.pill('muted', '离线')),
 				E('td', {}, slaveAddr(s))
 			]);
@@ -466,7 +466,7 @@ return view.extend({
 						E('label', { 'style': 'display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--zfttr-muted);' }, [ ldInput, ' 同一个 LOID 只放行一台从光猫（只在自定义预设加“校验 LOID”或“校验 LOID 和密码”时生效）' ])
 					]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '被拒绝后的重试间隔（秒，每次加倍，最长 600）'), lrIn ]),
-					E('div', { 'class': 'zfttr-sub', 'style': 'margin:6px 0 10px;' }, 'ZWRT 从光猫默认上报 LOID subGateway、密码 0000000000，可在从光猫上用 pon.main.fttr_loid / fttr_loid_password 修改。只有从光猫本机打开了「PON 光口接入 → 自定义参数 → FTTR 从光猫」开关（pon.main.fttr_slave=1，默认关闭，以免伪造的 OLT 换走运营商 LOID；加入 FTTR 组网时自动打开），并且上级自称 ZWRT 主光猫时才上报这组值，其余情况仍上报运营商 LOID。开启 LOID 认证后，主光猫在读取前先表明身份，看不到从光猫的运营商 LOID。保存后，已在线的从光猫会重新注册，并按新规则认证。'),
+					E('div', { 'class': 'zfttr-sub', 'style': 'margin:6px 0 10px;' }, 'ImmortalWrt 从光猫默认上报 LOID subGateway、密码 0000000000，可在从光猫上用 pon.main.fttr_loid / fttr_loid_password 修改。只有从光猫本机打开了「PON 光口接入 → 自定义参数 → FTTR 从光猫」开关（pon.main.fttr_slave=1，默认关闭，以免伪造的 OLT 换走运营商 LOID；加入 FTTR 组网时自动打开），并且上级自称 ImmortalWrt 主光猫时才上报这组值，其余情况仍上报运营商 LOID。开启 LOID 认证后，主光猫在读取前先表明身份，看不到从光猫的运营商 LOID。保存后，已在线的从光猫会重新注册，并按新规则认证。'),
 					E('div', { 'class': 'zfttr-actions' }, [
 						E('button', {
 							'type': 'button',
@@ -504,7 +504,7 @@ return view.extend({
 				E('div', { 'class': 'zfttr-head' }, [
 					E('div', {}, [
 						E('h3', { 'class': 'zfttr-title' }, '管理 VLAN'),
-						E('div', { 'class': 'zfttr-sub' }, '主光猫通过 OMCI 向从光猫下发一个管理 VLAN，并在该 VLAN 上提供独立的小子网和 DHCP。ZWRT 从光猫在这个 VLAN 上获取管理地址，可直接 ssh 或打开网页管理，与用户局域网隔离。')
+						E('div', { 'class': 'zfttr-sub' }, '主光猫通过 OMCI 向从光猫下发一个管理 VLAN，并在该 VLAN 上提供独立的小子网和 DHCP。ImmortalWrt 从光猫在这个 VLAN 上获取管理地址，可直接 ssh 或打开网页管理，与用户局域网隔离。')
 					])
 				]),
 				mgPresent ? '' : E('div', { 'class': 'zfttr-sub', 'style': 'margin:0 0 10px;' }, '当前配置中还没有管理 VLAN 设置，下面显示的是默认值，保存后创建。'),
@@ -562,7 +562,7 @@ return view.extend({
 						])
 					])
 				]),
-				mlSlaves ? E('div', { 'class': 'zfttr-sub', 'style': 'margin:14px 0 8px;' }, '各从光猫的管理地址：ZWRT 从光猫在管理 VLAN 上获取地址；原厂从光猫不下发管理 VLAN（ZWRT 从光猫没有管理地址时也一样），按主光猫学到的该从光猫下的 MAC 从局域网 DHCP 租约中尽力匹配，主机名含型号的作为其地址。') : '',
+				mlSlaves ? E('div', { 'class': 'zfttr-sub', 'style': 'margin:14px 0 8px;' }, '各从光猫的管理地址：ImmortalWrt 从光猫在管理 VLAN 上获取地址；原厂从光猫不下发管理 VLAN（ImmortalWrt 从光猫没有管理地址时也一样），按主光猫学到的该从光猫下的 MAC 从局域网 DHCP 租约中尽力匹配，主机名含型号的作为其地址。') : '',
 				mlSlaves ? E('div', { 'class': 'zfttr-table-wrap' }, [
 					E('table', { 'class': 'zfttr-table' }, [
 						E('thead', {}, E('tr', {}, [ E('th', {}, '从光猫'), E('th', {}, '类型'), E('th', {}, '管理 VLAN 状态'), E('th', {}, '地址') ])),

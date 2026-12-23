@@ -366,7 +366,7 @@ return view.extend({
 
 		this.supportedModes = supportedModes;
 		if (dualBob) {
-			modeDesc = _('Select the optical line protocol matching your ISP OLT. Dual-module Combo optics detected (10G + 2.5G GPON). Select GPON when joining a ZWRT FTTR master as an FTTR slave.');
+			modeDesc = _('Select the optical line protocol matching your ISP OLT. Dual-module Combo optics detected (10G + 2.5G GPON). Select GPON when joining a ImmortalWrt FTTR master as an FTTR slave.');
 		} else if (supportedModes.length === 2 &&
 		           supportedModes.indexOf('xgpon') !== -1 &&
 		           supportedModes.indexOf('10gepon_asym') !== -1) {
@@ -537,7 +537,7 @@ return view.extend({
 		o.rmempty = true;
 
 		o = s.taboption('auth', form.Flag, 'fttr_slave', _('FTTR Slave (Report FTTR LOID)'),
-			_('Report the FTTR LOID instead of the LOID above to a ZWRT FTTR master, needed when it checks the LOID. Joining the FTTR network turns this on, unbinding restores it.'));
+			_('Report the FTTR LOID instead of the LOID above to a ImmortalWrt FTTR master, needed when it checks the LOID. Joining the FTTR network turns this on, unbinding restores it.'));
 		o.default = '0';
 		o.rmempty = false;
 
@@ -738,7 +738,7 @@ return view.extend({
 		o.depends('mode', 'gpon');
 		o.depends('mode', 'xgpon');
 		o.depends('mode', 'xgspon');
-		o.value('auto', _('Auto (ZWRT FTTR Master Only)'));
+		o.value('auto', _('Auto (ImmortalWrt FTTR Master Only)'));
 		o.value('off', _('Off (Ignore)'));
 		o.value('any', _('Any OLT'));
 		o.default = 'auto';

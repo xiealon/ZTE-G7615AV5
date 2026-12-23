@@ -3188,8 +3188,8 @@ return view.extend({
 				E('div', {}, [
 					E('h3', { 'class': 'zpon-card-title' }, _('FTTR Slave Mode Status')),
 					E('div', { 'class': 'zpon-card-sub' }, slave.joined
-						? _('PON port is bridged to br-lan under the upstream ZWRT FTTR master; manual WAN/IPTV/Bridge bindings are disabled while joined.')
-						: _('FTTR Slave Mode is enabled; waiting to recognise an upstream ZWRT FTTR master over GPON.'))
+						? _('PON port is bridged to br-lan under the upstream ImmortalWrt FTTR master; manual WAN/IPTV/Bridge bindings are disabled while joined.')
+						: _('FTTR Slave Mode is enabled; waiting to recognise an upstream ImmortalWrt FTTR master over GPON.'))
 				]),
 				api.pill(slave.joined ? 'ok' : 'warn', slave.joined ? _('Joined Master LAN') : _('Waiting for Master'))
 			]),

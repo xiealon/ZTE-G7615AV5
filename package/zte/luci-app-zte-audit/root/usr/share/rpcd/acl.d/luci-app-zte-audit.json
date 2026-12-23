@@ -1,6 +1,6 @@
 {
 	"luci-app-zte-audit": {
-		"description": "Grant access to ZWRT NPU-coordinated L7 behavior audit dashboard",
+		"description": "Grant access to ImmortalWrt NPU-coordinated L7 behavior audit dashboard",
 		"read": {
 			"file": {
 				"/tmp/run/sqm-npu-apps.json": [ "read", "stat" ]

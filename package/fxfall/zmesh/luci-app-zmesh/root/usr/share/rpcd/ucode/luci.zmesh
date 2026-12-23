@@ -4465,7 +4465,7 @@ const methods = {
 				if (vrc != 0) {
 					if (access(FW_UPLOAD_PATH))
 						unlink(FW_UPLOAD_PATH);
-					const err_msg = '固件校验失败: ' + (length(vout) > 0 ? substr(vout, 0, 180) : '非法的 OpenWrt/ZWRT 升级包');
+					const err_msg = '固件校验失败: ' + (length(vout) > 0 ? substr(vout, 0, 180) : '非法的 OpenWrt/ImmortalWrt 升级包');
 					const err_res = {
 						ok: false,
 						active: false,

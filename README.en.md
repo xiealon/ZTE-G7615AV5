@@ -1,6 +1,6 @@
 <img src="https://avatars.githubusercontent.com/u/53193414?s=200&v=4" alt="ImmortalWrt logo" width="120" height="120" align="right">
 
-# ZWRT
+# ImmortalWrt for ZTE ZX279133 / ZX279132 / ZX279131
 
 [简体中文](README.md) | **English**
 

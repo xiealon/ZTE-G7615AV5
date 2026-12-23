@@ -15,7 +15,7 @@ include $(INCLUDE_DIR)/package.mk
 define Package/zte-audit
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=ZWRT ZX279133/ZX279132 NPU-Coordinated Zero-Polling L7 Behavior Audit
+  TITLE:=ImmortalWrt ZX279133/ZX279132 NPU-Coordinated Zero-Polling L7 Behavior Audit
   DEPENDS:=@TARGET_zte_zx279133 +kmod-zte-fnoffload +zte-core +libubox +libubus
 endef
 

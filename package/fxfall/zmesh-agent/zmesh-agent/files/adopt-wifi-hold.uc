@@ -84,7 +84,7 @@ function default_ssid(band) {
 		if (!d.country && band != '2g')
 			def = null;
 	}
-	return def?.ssid || `ZWRT-${uc(band)}`;
+	return def?.ssid || `ZTE`;
 }
 
 function is_factory_open(s, radio) {

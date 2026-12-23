@@ -56,7 +56,7 @@ function default_ssid(band) {
 		if (!d.country && band != '2g')
 			def = null;
 	}
-	return def?.ssid || `ZWRT-${uc(band)}`;
+	return def?.ssid || `ZTE`;
 }
 
 /* Radios: wireless band for the name, zmesh profile slot as sync-local-wifi */
