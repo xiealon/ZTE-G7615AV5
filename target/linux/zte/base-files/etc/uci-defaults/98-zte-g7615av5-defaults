@@ -1,0 +1,15 @@
+#!/bin/sh
+# First-boot defaults for the ZTE ZXHN G7615AV5.
+board="$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+case "$board" in
+*g7615av5*) ;;
+*) exit 0 ;;
+esac
+
+uci -q set network.lan.ipaddr='10.0.0.10'
+uci -q set network.lan.netmask='255.255.255.0'
+uci -q set dhcp.lan.start='21'
+uci -q set dhcp.lan.limit='180'
+uci -q set dhcp.lan.leasetime='2h'
+uci -q commit
+exit 0

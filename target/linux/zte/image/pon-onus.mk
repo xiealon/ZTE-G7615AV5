@@ -38,7 +38,7 @@ ZTE_ONU_COMMON_PACKAGES := \
 	dnsmasq-full ip-full ip-bridge mdio-tools i2c-tools \
 	firewall4 nftables-json \
 	kmod-usb-ledtrig-usbport \
-	luci-base luci-mod-admin-full luci-app-firewall luci-theme-bootstrap luci-theme-design \
+	luci-base luci-mod-admin-full luci-app-firewall luci-theme-bootstrap \
 	luci-proto-ipv6 luci-proto-ppp ppp ppp-mod-pppoe \
 	odhcp6c odhcpd-ipv6only \
 	dropbear uhttpd uhttpd-mod-ubus uhttpd-mod-ucode openssh-sftp-server \
