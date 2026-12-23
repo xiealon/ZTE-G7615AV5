@@ -4658,44 +4658,19 @@ return view.extend({
 		if (v == null)
 			v = uci.get('sqm-npu', 'wan', 'ds_bt_mode');
 		if (!isDsBtSoftware(v))
-			return Promise.resolve(true);
-
-		return new Promise(function(resolve) {
-			ui.showModal(_('Confirm software queue'), [
-				E('p', {}, [_('Downstream BT suppression is set to the software queue: downstream BT traffic leaves the NPU and is shaped by the CPU. Keep this non-hardware setting?')]),
-				E('div', { 'class': 'right' }, [
-					E('button', {
-						'type': 'button',
-						'class': 'btn',
-						'click': function() {
-							ui.hideModal();
-							resolve(false);
-						}
-					}, [_('Cancel')]),
-					' ',
-					E('button', {
-						'type': 'button',
-						'class': 'btn cbi-button-action',
-						'click': function() {
-							ui.hideModal();
-							resolve(true);
-						}
-					}, [_('Keep software queue')])
-				])
-			], 'cbi-modal');
-		});
+			return true;
+		return window.confirm(_('Downstream BT suppression is set to the software queue: downstream BT traffic leaves the NPU and is shaped by the CPU. Keep this non-hardware setting?'));
 	},
 
 	handleSave: function(ev) {
-		var self = this;
-		return this.confirmDsBtMode().then(function(ok) {
-			if (!ok) {
-				var err = new Error(_('Not applied: choose a hardware downstream BT mode first.'));
-				err.dsBtCancelled = true;
-				return Promise.reject(err);
-			}
-			return self.super('handleSave', [ev]);
-		});
+		if (!this.confirmDsBtMode()) {
+			ui.addNotification(null, E('p', {},
+				[_('Not applied: choose a hardware downstream BT mode first.')]), 'warning');
+			var err = new Error(_('Not applied: choose a hardware downstream BT mode first.'));
+			err.dsBtCancelled = true;
+			return Promise.reject(err);
+		}
+		return this.super('handleSave', [ev]);
 	},
 
 	handleSaveApply: function(ev, mode) {
@@ -4718,10 +4693,8 @@ return view.extend({
 			}
 			return self.fetchPanelData();
 		}).catch(function(err) {
-			if (err && err.dsBtCancelled) {
-				ui.addNotification(null, E('p', {}, [err.message]), 'warning');
+			if (err && err.dsBtCancelled)
 				return;
-			}
 			ui.addNotification(null, E('p', {},
 				['保存或应用配置失败：' + (err && err.message ? err.message : String(err))]), 'danger');
 		});

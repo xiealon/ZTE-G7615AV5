@@ -126,32 +126,39 @@ zmesh-ctl sync "MyHomeWiFi"
 zmesh-ctl roam AA:BB:CC:11:22:33 68:DB:54:AA:11:25
 ```
 
-### 3. 原厂中兴 FTTR 从光猫（RoomPON，`zte_oem` 模块，默认关闭）
+### 3. 固件版型默认值（Full / Lite）与本机 Wi-Fi 接管
 
-原厂从光猫（G1615 系列）上电后通过 RoomPON（TCP `23003`/`23002`）向主光猫登记。打开后，`zte_oem` 模块充当主光猫一侧：接受登记，下发 Mesh 开关、WAN 灯、主光猫 OUI/SN 和链路信息，并可查询从光猫的状态、终端、Wi-Fi 和光模块信息。没有单独的守护进程；登记并通过 zmesh 准入的从光猫显示为 zmesh 的节点。
-
-编译选项 `CONFIG_ZMESH_ZTE_ROOMPON`（中兴平台默认编入，其它平台默认不编入，依赖 `json-c` 和 `zlib`）只决定是否编入，运行要另外打开：
-
-```sh
-uci set zmesh.roompon=roompon
-uci set zmesh.roompon.enabled=1
-uci commit zmesh
-/etc/init.d/zmeshd enable
-/etc/init.d/zmeshd reload
-
-zmesh-ctl mod-call zte_oem '{"op":"status"}'
-zmesh-ctl mod-call zte_oem '{"op":"list"}'
-```
-
-LuCI 在「网络 → Mesh 组网 → 原厂从光猫」（编入了 RoomPON 并装有 `zte_fttr` 配置时显示）。
-
-- 默认只在 FTTR 主光猫（`zte_fttr.global.enabled=1`）上运行；`require_fttr=0` 取消这个条件。
-- Mesh 关闭时 `zmeshd` 以 `--mgmt-only` 运行，只管理从光猫：不收发 1905，不改 Wi-Fi。
-- RoomPON 不同步 Wi-Fi 名称和密码，这部分走 EasyMesh。
-- 修改从光猫设置的操作默认拒绝，分别由 `allow_mf_set`、`allow_wifi_set`、`allow_reset` 打开，并且要带确认词；重启和升级没有开关，也要带确认词。例外：zmesh 节点操作里的射频设置只看 `allow_mf_set`。
-- `perf`（ZSCP 性能数据，事件 44，调试用）默认会直接拒绝并说明原因：能力表里没有 44 时从光猫会丢弃应答。要用时在 `list master_cap` 里写全默认的事件（0-23、30-36、46，每个一项）并加上 44，再让从光猫重新登记（例如重启它）。G1615 只应答字段 6、7、9、18、19、20、23、24、33，其它字段会超时。
-- 从光猫接受重启指令后显示为「重启中」（`rebooting`），重新登记或再次发来报文后恢复在线；如果它其实没有重启，最迟约两分钟后主动查询一次，有应答就恢复在线。
-- **RoomPON 没有认证，登记时也不核对对方是否在光纤侧**：`br-lan` 上的任何主机都能登记成从光猫（原厂主光猫也不认证）。监听只绑定 `listen_device`（默认 `br-lan`）；登记的 MAC 要通过 zmesh 自己的准入（`wps_gate_1905`）才会成为 Mesh 节点。
+- `/etc/uci-defaults/91-zmesh-edition` 按版型写一次默认值，与机型无关：
+  - `full`：主路由，Mesh 控制器默认开启（有线回程、关闭频段合一、不级联）。
+  - `lite`：零配置子节点，zmeshd 关闭、role=agent，由常驻的 zmesh-agent 自动入网。
+  - 版型来源：`zmesh.global.edition`（固件 overlay 可在编号小于 91 的 uci-defaults 里设置），否则取编译选项 `CONFIG_ZMESH_EDITION`；都为空时保持包默认值。
+  - 每个版型只执行一次（`edition_applied`），尊重 `user_disabled`，不会改动已入网的子节点。
+  - `full` 不会打开用户关掉的 Mesh（升级前 `enabled=0` 原样保留）；只有未入网的 Lite 默认值（`role=agent`、`onboard_state=unconfigured`、无 `fttr_slave`）才改成控制器。
+- 控制器接管本机 Wi-Fi 时，用户 AP 上被修改的选项先保存为 `zmesh_orig_<opt>`；关闭 Mesh（或 role=master）时执行 `sync-local-wifi --restore` 原样还原。
+- 频段合一（`smart_connect`）关闭时，各频段的 SSID/密码/加密按同一规则取值，控制器本机（`sync-local-wifi`）和下发给子节点的（zmeshd）一致：
+  - 2.4G：`ssid`、`passphrase`、`encryption`。
+  - 5G（每个 5G 射频）：`ssid_5g`，留空为 `ssid` + `essid_suffix`（超过 32 字节时截短 `ssid`，不切断 UTF-8 字符）；`key_5g`、`encryption_5g` 留空跟随 2.4G。
+  - 第三频段：设了 `ssid_5gh` 时用它和 `key_5gh`、`encryption_5gh`（留空跟随 5G）；没设时整体跟随 5G，残留的 `key_5gh`/`encryption_5gh` 不生效。本机的第二个 5G 射频和 6G 射频用这组值；子节点只有 6G 射频用它，1905 区分不出第二个 5G 射频，子节点的 5G 射频一律用 5G 的值。6G 射频的加密在本机固定为 SAE。
+  - 一个 M1 同时报 2.4G、5G、6G 且三组值都不同时，一个 1905 帧只放得下两个 WSC TLV，6G 跟 5G 走同一个 TLV，这类子节点的 6G 射频拿到的是 5G 的值。
+  - 留空的选项原样写进 zmeshd 的配置 JSON（`*_5g`、`*_5gh`），由 zmeshd 按当前 2.4G 值解析，sync RPC 改了 2.4G 后，跟随它的频段一起变。
+- 密码必须是 8..63 个字符或 64 位十六进制，任何一个会用到的频段不满足就不会变成开放网络：
+  - LuCI 保存时拒绝（频段合一打开时，存下来的 5G 密码也检查）。
+  - 直接改 uci 的情况：Mesh 不启动（RoomPON 需要时 zmeshd 仍以 `--mgmt-only` 运行），reload 时保持当前运行的配置，日志写明是哪个频段（`logread -e zmeshd`）。
+  - `sync-local-wifi` 不动这个 AP，sync RPC 返回错误。
+  - 访客/IoT 不填密码是有意的开放网络；填了但长度不对时不建这个 AP。
+  - 密码留空、加密不是 none 的未配置默认 profile 不在此列，行为不变。
+- `role=auto`（LuCI 里的“自动检测”）目前没有任何检测逻辑，不会自己变成控制器或子节点：
+  - 本机 Wi-Fi 按控制器处理：接管、关 zmesh-agent。
+  - zmeshd 不当注册方：不回 AP-Autoconfig Search 和 WSC M1，不查拓扑，不做 11v 仲裁，不发 Renew，TP-Link TPDS 和 ZTE ACD 应答也关着。
+  - 本机射频的 11k/FT 照常维护。
+  - 要配置子节点请用 `controller`。
+- 由 `91-zmesh-edition`（full）或 `90-zmesh-migrate` 经 uci 开启、仍是默认配置（SSID `ZMesh`、无密码）的控制器带 `import_local_wifi=1`，首次启动会把用户现有 AP 的 SSID/密码导入配置，开启 Mesh 不改 SSID。包默认配置不导入，zmesh-agent 照常自动入网。
+- 接管和导入都不降低安全性、不动 Wi-Fi 7 MLO、不动关掉的 Wi-Fi：
+  - 只接管开着的射频上开着的用户 LAN AP（单射频）；射频或 AP 关掉的（纯有线使用）原样不动。MLO AP 从不改写。
+  - 导入要么全部原样导入，要么不导入：每个要接管的射频的 SSID、加密方式、密码都必须能被 Mesh 配置原样带给子节点（open、`psk2`/`psk2+<cipher>`、`psk-mixed`、`sae`、`sae-mixed`；`sae+ccmp`、`psk3` 这类会被 zmeshd 当成混合模式发给子节点的不算），隐藏设置各频段一致；OWE、企业级（`wpa2`/`wpa3`…）、`sae-ext` 等不能原样携带的，整台不导入，本机 Wi-Fi 不动。某射频只有 MLO AP 时从 MLO AP 导入。
+  - Mesh 配置里的加密方式或密码无法原样应用（不支持的模式、密码不是 8..63 字符或 64 位十六进制）时，该 AP 原样保留，不会变成开放网络；6 GHz 上 PSK/混合模式改为 SAE（只升不降）。
+  - 有线控制器（`role=master`，管理子节点、不动本机 Wi-Fi）：从 zte-meshd 迁移时保持 `master`，不再改成 `controller` 并导入/接管本机 Wi-Fi；zmesh-agent 对开启的 `master` 一律让出，不会把主路由当成 FTTR 从机纳管。
+  - Mesh 的 MAC 过滤关闭时保留用户自己的 `macfilter`/`maclist`（之前被 Mesh 改过的还原为用户原值）。
 
 ---
 

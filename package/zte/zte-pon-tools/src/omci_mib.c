@@ -1248,7 +1248,7 @@ static bool me332_run_step2(struct zte_pond_ctx *ctx, struct zte_omci_me *esc)
 	const uint8_t *psks[2];
 	enum zte_enh_row_mode matched_mode = ctx->esc_active_mode;
 	enum zte_esc_crypto matched_crypto = ctx->esc_active_crypto;
-	size_t ncand = 0, rx_len, r, ci, pi;
+	size_t ncand = 0, rx_len, r, ci, pi, npsk;
 	bool matched = false, ok;
 	uint8_t st;
 
@@ -1316,8 +1316,16 @@ static bool me332_run_step2(struct zte_pond_ctx *ctx, struct zte_omci_me *esc)
 	derive_active_psk(&ctx->cfg, psk_cfg);
 	psks[0] = psk_cfg;
 	psks[1] = psk_zero;
+	/*
+	 * The stock ONU checks the OLT result against its one configured PSK
+	 * and goes to state 4 on a mismatch. The all-zero retry is kept only
+	 * for the SN-derived default, which is no secret anyway: with a custom
+	 * PSK it would let an OLT that does not know the PSK pass. "zero"
+	 * already is psks[0].
+	 */
+	npsk = ctx->cfg.enh_psk_src == ZTE_PSK_SN_SN ? 2U : 1U;
 
-	for (pi = 0; pi < 2U && !matched; pi++) {
+	for (pi = 0; pi < npsk && !matched; pi++) {
 		for (ci = 0; ci < ncand && !matched; ci++) {
 			if (me332_compute_auth_result(psks[pi], olt_tbl, onu_tbl,
 						      cands[ci].mode, cands[ci].crypto,
@@ -1397,13 +1405,13 @@ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
 	ctx->upload_count = 0;
 	ctx->has_table_snap = false;
 	ctx->snap_len = 0;
-	/* Most OLTs never set these: do not report those of the previous one */
-	ctx->olt_equipment_id[0] = '\0';
-	ctx->olt_version[0] = '\0';
 	ctx->avc_head = 0;
 	ctx->avc_count = 0;
 	ctx->test_res_head = 0;
 	ctx->test_res_count = 0;
+	/* Most OLTs never set these: do not report those of the previous one */
+	ctx->olt_equipment_id[0] = '\0';
+	ctx->olt_version[0] = '\0';
 	ctx->esc_active_mode = ctx->cfg.enh_row_mode;
 	ctx->esc_active_crypto =
 		(ctx->cfg.enh_row_mode == ZTE_ENH_ROW_ITU_HMAC_SHA256) ?
@@ -1686,6 +1694,23 @@ void zte_omci_refresh_identity(struct zte_pond_ctx *ctx)
 	} else if (!omci_enh_sec_active(ctx) && e) {
 		e->used = false;
 	}
+}
+
+/*
+ * ME 134 attrs 9..11 (current address, mask, gateway) of the management host,
+ * so the OLT can read them with a Get. ONU-side values: no MIB data sync bump.
+ */
+void zte_omci_set_iphost_current(struct zte_pond_ctx *ctx, uint16_t eid,
+				 const uint8_t ip[4], const uint8_t mask[4],
+				 const uint8_t gw[4])
+{
+	struct zte_omci_me *e = mib_find(ctx, 134U, eid);
+
+	if (!e)
+		return;
+	memcpy(e->attrs[9].val, ip, 4U);
+	memcpy(e->attrs[10].val, mask, 4U);
+	memcpy(e->attrs[11].val, gw, 4U);
 }
 
 static bool is_datapath_me(uint16_t class_id)
@@ -1972,6 +1997,62 @@ static size_t resp_result_only(struct zte_pond_ctx *ctx, uint16_t tci,
 				&res, 1U, tx, tx_cap);
 }
 
+/*
+ * ZWRT FTTR slave marker, vendor-specific ME 65450 instance 0, read-only.
+ * Answered to Get only when the OLT is a ZWRT FTTR master. It is not in the
+ * MIB: the MIB upload never shows it, and every other action, or a Get from
+ * another OLT, gets the answer of any unknown ME.
+ *   attr 1: "ZWRT"
+ *   attr 2: capability bits, bit 0 = the management VLAN host is wanted
+ *   attr 3: MAC of the PON netdev (pon.<vid> inherits it), zero if unknown
+ */
+#define ZWRT_MARKER_CLASS	65450U
+#define ZWRT_MARKER_MASK	0xE000U
+#define ZWRT_CAP_MGMT_VLAN	0x0001U
+
+static size_t zwrt_marker_get(struct zte_pond_ctx *ctx, uint16_t tci,
+			      uint8_t action, uint8_t dev_id,
+			      uint16_t class_id, uint16_t entity_id,
+			      uint16_t req_mask, uint8_t *tx, size_t tx_cap)
+{
+	static const uint8_t zero6[6];
+	uint16_t mask = req_mask & ZWRT_MARKER_MASK;
+	uint8_t body[32];
+	size_t vlen = 0;
+
+	memset(body, 0, sizeof(body));
+	body[0] = OMCI_RES_SUCCESS;
+	put_be16(&body[1], mask);
+	if (mask & attr_bit(1)) {
+		memcpy(&body[3U + vlen], "ZWRT", 4U);
+		vlen += 4U;
+	}
+	if (mask & attr_bit(2)) {
+		put_be16(&body[3U + vlen],
+			 ctx->cfg.mgmt_vlan != ZTE_MGMT_VLAN_OFF ?
+			 ZWRT_CAP_MGMT_VLAN : 0U);
+		vlen += 2U;
+	}
+	if (mask & attr_bit(3)) {
+		memcpy(&body[3U + vlen],
+		       ctx->local_mac_live ? ctx->local_mac : zero6, 6U);
+		vlen += 6U;
+	}
+	ctx->last_tx = (struct zte_pond_last_tx){
+		true, tci, class_id, entity_id, action, OMCI_RES_SUCCESS
+	};
+	if (dev_id == 0x0bU) {
+		/* Extended: empty optional/execution masks before the values */
+		memmove(&body[7], &body[3], vlen);
+		put_be16(&body[3], 0U);
+		put_be16(&body[5], 0U);
+		return format_omci_resp(tci, action, dev_id, class_id, entity_id,
+					body, 7U + vlen, tx, tx_cap);
+	}
+	return format_omci_resp(tci, action, dev_id, class_id, entity_id,
+				body, 32U, tx, tx_cap);
+}
+
 /* The OLT sends whole seconds, so a smaller difference says nothing */
 #define OLT_TIME_MIN_STEP_S	2
 
@@ -1982,6 +2063,31 @@ static size_t resp_result_only(struct zte_pond_ctx *ctx, uint16_t tci,
  */
 #define OLT_TIME_MAX_BACKWARD_S	(24LL * 3600LL)
 #define OLT_TIME_MAX_FORWARD_S	(5LL * 365LL * 24LL * 3600LL)
+/* Once the clock came from an OLT, later corrections stay within a day */
+#define OLT_TIME_RESYNC_MAX_S	(24LL * 3600LL)
+/* tmpfs: gone at reboot, kept across restarts of zte-pond */
+#define OLT_TIME_SET_MARKER	"/var/run/zte-pond.olt-time-set"
+#ifndef ZTE_PON_BUILD_EPOCH
+#define ZTE_PON_BUILD_EPOCH	0LL
+#endif
+
+/*
+ * true when an OLT time this far from the clock may be applied. An OLT time
+ * older than the firmware build is wrong whatever the clock says. The large
+ * step (up to 5 years forward) is allowed once per boot only: after that a
+ * replaced or rogue OLT can move the clock by a day at most.
+ */
+bool zte_olt_time_offset_ok(long long olt, long long off, bool set_before,
+			    long long build_epoch)
+{
+	if (build_epoch > 0 && olt < build_epoch - OLT_TIME_MAX_BACKWARD_S)
+		return false;
+	if (off < -OLT_TIME_MAX_BACKWARD_S || off > OLT_TIME_MAX_FORWARD_S)
+		return false;
+	if (set_before && (off < -OLT_TIME_RESYNC_MAX_S || off > OLT_TIME_RESYNC_MAX_S))
+		return false;
+	return true;
+}
 
 /* The caller answers the OLT, main.c takes the link down a bit later */
 void zte_olt_reboot_request(struct zte_pond_ctx *ctx)
@@ -2032,6 +2138,8 @@ static bool olt_time_parse(const uint8_t *p, size_t len, bool utc, time_t *out)
 	       tm.tm_sec == want.tm_sec;
 }
 
+static bool olt_time_set_before;
+
 /* There is no RTC, and a bridging ONU may have no route to an NTP server */
 static void olt_time_apply(struct zte_pond_ctx *ctx, const uint8_t *p, size_t len)
 {
@@ -2045,24 +2153,39 @@ static void olt_time_apply(struct zte_pond_ctx *ctx, const uint8_t *p, size_t le
 	off = (long long)olt - (long long)now;
 	if (off > -OLT_TIME_MIN_STEP_S && off < OLT_TIME_MIN_STEP_S)
 		return;
+	/* NTP is more precise, and right even when the clock of the OLT is not */
+	if (adjtimex(&tx) >= 0 && !(tx.status & STA_UNSYNC))
+		return;
+	if (!olt_time_set_before)
+		olt_time_set_before = access(OLT_TIME_SET_MARKER, F_OK) == 0;
 	/*
 	 * Never roll the clock far backward past sysfixtime (breaks TLS/WG/cron)
 	 * nor jump far forward on a misconfigured/rogue OLT.
 	 */
-	if (off < -OLT_TIME_MAX_BACKWARD_S || off > OLT_TIME_MAX_FORWARD_S) {
+	if (!zte_olt_time_offset_ok((long long)olt, off, olt_time_set_before,
+				    ZTE_PON_BUILD_EPOCH)) {
 		zte_pond_log_event(ctx, "omci",
-				   "Ignoring out-of-range OLT time offset (%lld s)",
-				   off);
+				   "Ignoring OLT time %lld, offset %lld s (%s)",
+				   (long long)olt, off,
+				   zte_olt_time_offset_ok((long long)olt, off, false,
+							  ZTE_PON_BUILD_EPOCH) ?
+				   "clock already set from an OLT this boot" :
+				   "out of range");
 		return;
 	}
-	/* NTP is more precise, and right even when the clock of the OLT is not */
-	if (adjtimex(&tx) >= 0 && !(tx.status & STA_UNSYNC))
-		return;
 	ts.tv_sec = olt;
 	if (clock_settime(CLOCK_REALTIME, &ts) != 0) {
 		zte_pond_log_event(ctx, "omci", "Setting the clock from the OLT failed: %s",
 				   strerror(errno));
 		return;
+	}
+	if (!olt_time_set_before) {
+		int fd = open(OLT_TIME_SET_MARKER,
+			      O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+
+		if (fd >= 0)
+			close(fd);
+		olt_time_set_before = true;
 	}
 	zte_pond_log_event(ctx, "omci", "Clock set from the OLT, was off by %lld s",
 			   -off);
@@ -2452,8 +2575,11 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 		}
 
 		mib_inc_sync(ctx);
-		if (is_datapath_me(class_id))
+		if (is_datapath_me(class_id) || class_id == 131U)
 			mark_datapath_dirty(ctx);
+		/* IP options / static address of the management host */
+		if (class_id == 134U)
+			ctx->mgmt_dirty = true;
 		*tx_len_out = resp_result_only(ctx, tci, action, dev_id,
 					       class_id, entity_id,
 					       OMCI_RES_SUCCESS, tx, tx_cap);
@@ -2519,6 +2645,13 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 			*tx_len_out = resp_result_only(ctx, tci, action, dev_id,
 						       class_id, entity_id,
 						       OMCI_RES_PARAM_ERROR, tx, tx_cap);
+			return 0;
+		}
+		if (action == OMCI_ACT_GET && class_id == ZWRT_MARKER_CLASS &&
+		    entity_id == 0U && ctx->olt_is_zwrt_fttr) {
+			*tx_len_out = zwrt_marker_get(ctx, tci, action, dev_id,
+						      class_id, entity_id,
+						      get_be16(payload), tx, tx_cap);
 			return 0;
 		}
 		if (!e) {

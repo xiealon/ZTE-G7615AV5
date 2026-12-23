@@ -342,6 +342,16 @@ function formatHostUrl(ip, path) {
 	return '';
 }
 
+/* Web UI path of a node: LuCI on OpenWrt/ZWRT nodes, / on stock firmware
+ * (an FTTR slave known only from OMCI is stock unless zte-fttrd saw ZWRT)
+ */
+function nodeWebPath(node) {
+	var n = node || {};
+	if (isOemStockProto(n.proto) || (n.proto === 'fttr-omci' && n.fttr_zwrt !== true))
+		return '/';
+	return '/cgi-bin/luci/';
+}
+
 function formatControllerUrl(ip) {
 	return formatHostUrl(ip, '/cgi-bin/luci/admin/network/zmesh');
 }
@@ -813,6 +823,9 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 					? _('ubus auth failed · Verify router admin password')
 					: _('Main Wi-Fi passphrase changed · Press Mesh button to resync');
 				bottomFill = 'var(--zmesh-warn)';
+			} else if (isOnline && n.need_admit) {
+				bottomText = _('Not allowed to join yet · no Wi-Fi settings');
+				bottomFill = 'var(--zmesh-warn)';
 			} else if (isOnline) {
 				if (n.role === 'master') {
 					bottomText = cliList.length ? _('Standalone AC · LAN clients: %d').format(cliList.length) : _('Standalone AC Mode (local Wi-Fi independent)');
@@ -1123,7 +1136,7 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 				return;
 			}
 			ui.hideModal();
-			ui.addTimeLimitedNotification(null, E('p', {}, [ okMsg ]), 3000, 'notice');
+			ui.addTimeLimitedNotification(null, E('p', {}, [ String(okMsg) ]), 3000, 'notice');
 			if (typeof onDone === 'function')
 				onDone();
 		}).catch(function(err) {
@@ -1223,7 +1236,8 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 			})
 		}, _('Save Remark'));
 
-		/* ui.showModal() renders a string title as HTML; an array becomes text. */
+		/* As an array: ui.showModal() takes a string title as HTML, and names
+		 * come from DHCP, 1905 or RoomPON peers. */
 		ui.showModal([ (_('Client Connection & Roaming Control —') + ' ') + (c.alias || c.hostname || c.mac || '') ], [
 			E('div', { 'class': 'zmesh-modal' }, [
 				errEl,
@@ -1465,6 +1479,7 @@ return baseclass.extend({
 	protoTag: protoTag,
 	backhaulLabel: backhaulLabel,
 	formatHostUrl: formatHostUrl,
+	nodeWebPath: nodeWebPath,
 	formatControllerUrl: formatControllerUrl,
 	confirmModal: confirmModal,
 	renderPortStrip: renderPortStrip,

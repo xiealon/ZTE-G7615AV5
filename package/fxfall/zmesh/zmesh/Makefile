@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zmesh
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=15
+PKG_RELEASE:=32
 PKG_LICENSE:=GPL-2.0-only
 PKG_FILE_DEPENDS:=$(CURDIR)/include $(CURDIR)/src $(CURDIR)/files
 
@@ -17,7 +17,8 @@ PKG_CONFIG_DEPENDS:= \
 	CONFIG_ZMESH_BUILTIN_ZMESH_EXT \
 	CONFIG_ZMESH_BUILTIN_OWRT_UBUS \
 	CONFIG_ZMESH_BUILTIN_AIMESH \
-	CONFIG_ZMESH_ZTE_ROOMPON
+	CONFIG_ZMESH_ZTE_ROOMPON \
+	CONFIG_ZMESH_EDITION
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -71,9 +72,8 @@ define Package/zmeshd-ir/config
 		help
 		  Stock ZTE FTTR slaves (G1615 family) register and are managed
 		  over RoomPON (TCP 23003/23002) by the zte_oem module inside
-		  zmeshd, also with Mesh off (zmeshd --mgmt-only). Links json-c
-		  and zlib into the module. This only builds it in: it stays off
-		  until zmesh.roompon.enabled is set.
+		  zmeshd, also with Mesh off (zmeshd --mgmt-only). Settings in
+		  zmesh.roompon. Links json-c and zlib into the module.
 
 	if !ZMESH_BUILD_FULL
 	config ZMESH_BUILTIN_EASYMESH
@@ -122,6 +122,19 @@ endef
 
 define Package/zmeshd/conffiles
 /etc/config/zmesh
+endef
+
+define Package/zmeshd/config
+	config ZMESH_EDITION
+		string "Edition defaults applied on first boot (full, lite or empty)"
+		depends on PACKAGE_zmeshd
+		default ""
+		help
+		  full: Mesh controller on by default (main router).
+		  lite: zero-touch agent (zmeshd off, zmesh-agent adopts the unit).
+		  Empty keeps the package defaults. A firmware overlay can also
+		  select the edition at runtime with zmesh.global.edition, set by a
+		  uci-defaults script that runs before 91-zmesh-edition.
 endef
 
 define Package/zmesh-ctl
@@ -285,12 +298,17 @@ define Package/zmeshd/install
 	$(INSTALL_BIN) ./files/zmeshd.init $(1)/etc/init.d/zmeshd
 	$(INSTALL_BIN) ./files/50-zmesh-wps $(1)/etc/hotplug.d/button/50-zmesh-wps
 	$(INSTALL_BIN) ./files/90-zmesh-migrate $(1)/etc/uci-defaults/90-zmesh-migrate
+	$(INSTALL_BIN) ./files/91-zmesh-edition $(1)/etc/uci-defaults/91-zmesh-edition
+	$(SED) 's/@ZMESH_EDITION@/$(call qstrip,$(CONFIG_ZMESH_EDITION))/' \
+		$(1)/etc/uci-defaults/91-zmesh-edition
 	$(INSTALL_BIN) ./files/sync-local-wifi.uc $(1)/usr/libexec/zmesh/sync-local-wifi
+	$(INSTALL_BIN) ./files/wifi-default-names.uc $(1)/usr/libexec/zmesh/wifi-default-names
 	$(INSTALL_BIN) ./files/10-bridge-fdb.sh $(1)/usr/libexec/zmesh/hooks.d/roam.d/10-bridge-fdb.sh
 	$(INSTALL_DATA) ./files/zmeshd.keep $(1)/lib/upgrade/keep.d/zmeshd
 ifeq ($(CONFIG_ZMESH_ZTE_ROOMPON),y)
 	$(INSTALL_DIR) $(1)/usr/share/zmesh
 	touch $(1)/usr/share/zmesh/roompon
+	$(INSTALL_BIN) ./files/92-zmesh-roompon-migrate $(1)/etc/uci-defaults/92-zmesh-roompon-migrate
 endif
 endef
 

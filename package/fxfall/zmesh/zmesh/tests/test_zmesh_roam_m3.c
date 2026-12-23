@@ -277,15 +277,120 @@ static void test_m3_r3_iot_wired_and_mlo_exemptions(void)
 	assert(!zmeshd_roam_can_band_steer_up(e_dual, "aimesh", 20000ULL));
 }
 
-/* Stock ZTE slave: media type 0x0108 without a channel, band names as RUIDs */
-static void test_zte_radio_bands(void)
+/*
+ * Dual-band unification off, 5G with its own SSID: an unreported 5G radio
+ * only counts as running it on this unit and on nodes whose WSC M2 carried
+ * the 5G credentials. Also checks the host API 5G fields modules read.
+ */
+static void test_m3_r4_per_band_ssid_candidates(void)
+{
+	struct zmeshd_state *st = zmeshd_state_alloc();
+	static const uint8_t al_pb[6]   = { 0x02, 0x5A, 0x4D, 0x40, 0x00, 0x01 };
+	static const uint8_t al_one[6]  = { 0x02, 0x5A, 0x4D, 0x40, 0x00, 0x02 };
+	static const uint8_t al_flat[6] = { 0x02, 0x5A, 0x4D, 0x40, 0x00, 0x03 };
+	static const uint8_t al_oem[6]  = { 0x02, 0x5A, 0x4D, 0x40, 0x00, 0x04 };
+	const uint8_t *als[4] = { al_pb, al_one, al_flat, al_oem };
+	uint8_t rf_pb[2] = { ZMESH_RF_2G, ZMESH_RF_5G };
+	uint8_t rf_one[1] = { ZMESH_RF_5G };
+	uint8_t rf_flat[1] = { ZMESH_RF_2G | ZMESH_RF_5G };
+	struct zmesh_intent_ir m2_pb[2], m2_one[1], m2_flat[1];
+	struct zmesh_node_ir nd;
+	struct zmesh_radio_ir r5, r2;
+	struct zmesh_mod_host_api host;
+	const char *s = NULL, *k = NULL;
+	uint8_t akm = 0U;
+	int idx[4];
+	size_t i;
+
+	assert(st != NULL);
+	st->roam_cfg.smart_connect = false;
+	(void)snprintf(st->intent.ssid, sizeof(st->intent.ssid), "Home");
+	(void)snprintf(st->intent.passphrase, sizeof(st->intent.passphrase), "pass-2g-123");
+	st->intent.akm_mask = 0x03U;
+	st->intent.split_band = true;
+	(void)snprintf(st->intent.ssid_5g, sizeof(st->intent.ssid_5g), "Home-5G");
+	(void)snprintf(st->intent.passphrase_5g, sizeof(st->intent.passphrase_5g), "pass-5g-456");
+	st->intent.akm_mask_5g = 0x02U;
+	assert((zmesh_intent_band_mask(&st->intent) & ZMESH_RF_5G) != 0U);
+	/* What each M2 carried, as zmesh_wsc_m2_plan builds it */
+	zmesh_intent_for_band(&st->intent, rf_pb[0], &m2_pb[0]);
+	zmesh_intent_for_band(&st->intent, rf_pb[1], &m2_pb[1]);
+	zmesh_intent_for_band(&st->intent, rf_one[0], &m2_one[0]);
+	zmesh_intent_for_band(&st->intent, rf_flat[0], &m2_flat[0]);
+
+	for (i = 0U; i < 4U; ++i) {
+		memset(&nd, 0, sizeof(nd));
+		memcpy(nd.al_mac, als[i], 6U);
+		nd.light_state = -1;
+		idx[i] = upsert_node_idx(st, &nd, NULL);
+		assert(idx[i] >= 0);
+	}
+	wsc_note_band_creds(st, (size_t)idx[0], m2_pb, rf_pb, 2U);
+	wsc_note_band_creds(st, (size_t)idx[1], m2_one, rf_one, 1U);
+	wsc_note_band_creds(st, (size_t)idx[2], m2_flat, rf_flat, 1U);
+
+	memset(&r5, 0, sizeof(r5));
+	r5.band = 1U;
+	memset(&r2, 0, sizeof(r2));
+	r2.band = 0U;
+
+	/* This unit's own radios run the per-band SSID */
+	assert(strcmp(effective_radio_ssid(st, NULL, &r5), "Home-5G") == 0);
+	assert(strcmp(effective_radio_ssid(st, NULL, &r2), "Home") == 0);
+	/* Per-band agent and a one-band (5G-only) M1 sender */
+	assert(strcmp(effective_radio_ssid(st, &st->nodes[idx[0]], &r5), "Home-5G") == 0);
+	assert(strcmp(effective_radio_ssid(st, &st->nodes[idx[1]], &r5), "Home-5G") == 0);
+	/* Flat M2 (one TLV, all bands 2.4G): its 5G runs the 2.4G SSID */
+	assert(strcmp(effective_radio_ssid(st, &st->nodes[idx[2]], &r5), "Home") == 0);
+	/* A node with no WSC: 5G stays out */
+	assert(effective_radio_ssid(st, &st->nodes[idx[3]], &r5)[0] == '\0');
+	assert(strcmp(effective_radio_ssid(st, &st->nodes[idx[2]], &r2), "Home") == 0);
+	/* A reported SSID always wins */
+	(void)snprintf(r5.ssid, sizeof(r5.ssid), "Other");
+	assert(strcmp(effective_radio_ssid(st, &st->nodes[idx[3]], &r5), "Other") == 0);
+	r5.ssid[0] = '\0';
+
+	/* Flat M2 after a per-band one: the 2.4G SSID from then on */
+	wsc_note_band_creds(st, (size_t)idx[0], m2_flat, rf_flat, 1U);
+	assert(strcmp(effective_radio_ssid(st, &st->nodes[idx[0]], &r5), "Home") == 0);
+
+	/* Host API: modules see the 5G credentials */
+	build_host_api(st, &host);
+	assert(zmesh_host_5g_differs(&host));
+	zmesh_host_band_cred(&host, 1U, &s, &k, &akm);
+	assert(strcmp(s, "Home-5G") == 0 && strcmp(k, "pass-5g-456") == 0 && akm == 0x02U);
+	zmesh_host_band_cred(&host, 0U, &s, &k, &akm);
+	assert(strcmp(s, "Home") == 0 && strcmp(k, "pass-2g-123") == 0 && akm == 0x03U);
+
+	/* Unification on (or equal values): everything is the 2.4G SSID */
+	st->roam_cfg.smart_connect = true;
+	assert(strcmp(effective_radio_ssid(st, &st->nodes[idx[3]], &r5), "Home") == 0);
+	st->roam_cfg.smart_connect = false;
+	st->intent.split_band = false;
+	assert(strcmp(effective_radio_ssid(st, &st->nodes[idx[3]], &r5), "Home") == 0);
+	build_host_api(st, &host);
+	assert(!zmesh_host_5g_differs(&host) && !host.split_band);
+	zmesh_host_band_cred(&host, 1U, &s, &k, &akm);
+	assert(strcmp(s, "Home") == 0 && strcmp(k, "pass-2g-123") == 0);
+
+	zmeshd_state_free(st);
+}
+
+/*
+ * Frames laid out as a stock ZTE EasyMesh slave sends them (made-up addresses):
+ * its AP Metrics Response has TLV 0xA2 (Associated STA Traffic Stats, 34 bytes)
+ * in front of 0x96. The byte counters are no BSS count and no BSSID.
+ */
+static void test_m3_r5_stock_metrics_no_false_roam(void)
 {
 	struct zmeshd_state *st = zmeshd_state_alloc();
 	const uint8_t ctrl[6]  = { 0x02, 0x5A, 0x4D, 0x00, 0x00, 0x01 };
 	const uint8_t al[6]    = { 0x02, 0x5A, 0x4D, 0x10, 0x20, 0x30 };
 	const uint8_t bss2[6]  = { 0x02, 0x5A, 0x4D, 0x10, 0x20, 0x31 };
 	const uint8_t guest[6] = { 0x02, 0x5A, 0x4D, 0x10, 0x20, 0x41 };
+	const uint8_t odd[6]   = { 0x02, 0x5A, 0x4D, 0x10, 0x20, 0x61 };
 	const uint8_t sta[6]   = { 0x02, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
+	/* Media type 0x0108 without media specific information */
 	const uint8_t t03[] = {
 		0x02, 0x5A, 0x4D, 0x10, 0x20, 0x30, 2U,
 		0x02, 0x5A, 0x4D, 0x10, 0x20, 0x31, 0x01, 0x08, 0U,
@@ -299,30 +404,76 @@ static void test_zte_radio_bands(void)
 		'M', 'A', 'P', '5', 'G', 'L', 1U,
 		0x02, 0x5A, 0x4D, 0x10, 0x20, 0x32, 4U, 'H', 'o', 'm', 'e'
 	};
+	uint8_t ta2[34] = {
+		0x02, 0xBB, 0xCC, 0xDD, 0xEE, 0x01,
+		0x79, 0xCA, 0x20, 0xDF, 0x64, 0xDF, 0x64, 0x21,
+		0x00, 0x25, 0xB4, 0x7D, 0x00, 0x3E, 0x0E, 0x64
+	};
+	uint8_t t96[26] = {
+		0x02, 0xBB, 0xCC, 0xDD, 0xEE, 0x01, 1U,
+		0x02, 0x5A, 0x4D, 0x10, 0x20, 0x31,
+		0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x01, 0x20,
+		0x00, 0x00, 0x00, 0x78, 0x8C
+	};
 	uint8_t cmdu[512];
 	size_t len = 0U;
 	struct zmesh_cmdu_writer w;
+	const struct zmesh_client_ir *cl;
+	int i;
 
 	assert(st != NULL);
 	zmeshd_ir_register_builtins(&st->ir);
+	cl = &st->node_clients[0][0].info;
+
 	zmesh_cmdu_init(&w, cmdu, sizeof(cmdu), ZMESH_CMDU_TOPO_RESPONSE, 1U,
 			ZMESH_1905_FLAG_LAST_FRAG);
 	assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_DEVICE_INFO, t03, sizeof(t03)) == ZMESH_OK);
 	assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AP_OPER_BSS, t83, sizeof(t83)) == ZMESH_OK);
 	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
 	assert(process_rx_cmdu(st, al, ctrl, ZMESH_ETH_P_1905, cmdu, len, NULL) == ZMESH_OK);
-	assert(st->node_count == 1U && st->nodes[0].radio_count == 2U);
+	assert(st->node_count == 1U);
+	/* The media type does not tell the band, the radio's name does */
+	assert(st->nodes[0].radio_count == 2U);
 	assert(st->nodes[0].radios[0].band == 0U && st->nodes[0].radios[1].band == 1U);
 
-	/* Main to Guest BSS of the 2.4G radio: a move, not two MLO links */
-	assert(zmesh_1905_build_topo_notif_assoc(cmdu, sizeof(cmdu), &len, 2U, al, sta,
-						 bss2, true) == ZMESH_OK);
-	(void)process_rx_cmdu(st, al, ctrl, ZMESH_ETH_P_1905, cmdu, len, NULL);
-	assert(strcmp(st->node_clients[0][0].info.band, "2.4G") == 0);
+#define RX_METRICS() do { \
+		zmesh_cmdu_init(&w, cmdu, sizeof(cmdu), ZMESH_CMDU_AP_METRICS_RESP, 2U, \
+				ZMESH_1905_FLAG_LAST_FRAG); \
+		assert(zmesh_cmdu_put_tlv(&w, 0xA2U, ta2, sizeof(ta2)) == ZMESH_OK); \
+		assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_ASSOC_STA_LINK_METRIC, \
+					  t96, sizeof(t96)) == ZMESH_OK); \
+		assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK); \
+		assert(process_rx_cmdu(st, al, ctrl, ZMESH_ETH_P_1905, cmdu, len, NULL) == \
+		       ZMESH_OK); \
+	} while (0)
+
+	/* The client stays where it is, whatever the counters say */
+	for (i = 0; i < 5; ++i) {
+		ta2[9]++;
+		RX_METRICS();
+		assert(st->node_client_cnt[0] == 1U);
+		assert(memcmp(cl->bssid, bss2, 6U) == 0);
+		assert(cl->tx_mbps == 288U && cl->rx_mbps == 120U);
+	}
+	assert(st->roam_events == 0U && cl->roam_count == 0U);
+
+	/* Reports with a BSSID that is none of the node's radios move nothing */
+	memcpy(t96 + 7U, odd, 6U);
+	RX_METRICS();
+	RX_METRICS();
+	memcpy(t96 + 7U, guest, 6U);
+	RX_METRICS();
+	assert(st->roam_events == 0U && memcmp(cl->bssid, bss2, 6U) == 0);
+	assert(st->roam.unknown_bssid_dropped == 3U);
+
+	/* An association event is taken at once, and the metrics do not undo it */
 	assert(zmesh_1905_build_topo_notif_assoc(cmdu, sizeof(cmdu), &len, 3U, al, sta,
 						 guest, true) == ZMESH_OK);
 	(void)process_rx_cmdu(st, al, ctrl, ZMESH_ETH_P_1905, cmdu, len, NULL);
-	assert(st->roam_events == 1U);
+	assert(st->roam_events == 1U && memcmp(cl->bssid, guest, 6U) == 0);
+	RX_METRICS();
+	assert(st->roam_events == 1U && memcmp(cl->bssid, guest, 6U) == 0);
+#undef RX_METRICS
 
 	zmeshd_state_free(st);
 }
@@ -464,7 +615,8 @@ int main(void)
 	test_m3_r1_rcpi_sanitization_and_1905_telemetry();
 	test_m3_r2_q4_ewma_glitch_immunity_and_adaptive_poll();
 	test_m3_r3_iot_wired_and_mlo_exemptions();
-	test_zte_radio_bands();
+	test_m3_r4_per_band_ssid_candidates();
+	test_m3_r5_stock_metrics_no_false_roam();
 	test_issue2_4_5_tlv_a2_vs_c8_and_zombie_reap();
 	printf("test_zmesh_roam_m3: ALL M3-R1..R3 + ISSUE #2/#4/#5 CHECKS PASSED\n");
 	return 0;

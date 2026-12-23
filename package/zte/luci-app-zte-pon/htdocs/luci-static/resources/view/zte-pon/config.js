@@ -366,7 +366,7 @@ return view.extend({
 
 		this.supportedModes = supportedModes;
 		if (dualBob) {
-			modeDesc = _('Select the optical line protocol matching your ISP OLT. Dual-module Combo optics detected (10G + 2.5G GPON).');
+			modeDesc = _('Select the optical line protocol matching your ISP OLT. Dual-module Combo optics detected (10G + 2.5G GPON). Select GPON when joining a ZWRT FTTR master as an FTTR slave.');
 		} else if (supportedModes.length === 2 &&
 		           supportedModes.indexOf('xgpon') !== -1 &&
 		           supportedModes.indexOf('10gepon_asym') !== -1) {
@@ -423,7 +423,7 @@ return view.extend({
 		o.rmempty = true;
 
 		o = s.taboption('general', form.Flag, 'auto_calibrate', _('Auto-Apply BOSA Calibration'),
-			_('Automatically program factory GN28L96/GN28L97 optical lookup tables over I2C on startup.'));
+			_('Automatically program factory BOSA optical lookup tables over I2C on startup.'));
 		o.default = '1';
 		o.rmempty = false;
 
@@ -535,6 +535,11 @@ return view.extend({
 		o.password = true;
 		o.datatype = 'maxlength(12)';
 		o.rmempty = true;
+
+		o = s.taboption('auth', form.Flag, 'fttr_slave', _('FTTR Slave (Report FTTR LOID)'),
+			_('Report the FTTR LOID instead of the LOID above to a ZWRT FTTR master, needed when it checks the LOID. Joining the FTTR network turns this on, unbinding restores it.'));
+		o.default = '0';
+		o.rmempty = false;
 
 		o = s.taboption('auth', form.Value, 'registration_id', _('Registration ID / PLOAM Password'),
 			_('XG-PON/XGS-PON Registration ID (up to 36 ASCII or 72 hex chars) or GPON 10-byte PLOAM password.'));
@@ -688,6 +693,35 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = true;
 
+		o = s.taboption('advanced', form.ListValue, 'olt_time', _('Sync System Time from OLT'),
+			_('Allow zte-pond to set system clock from OMCI OLT time announcements when NTP has not yet synchronized.'));
+		o.depends('mode', 'gpon');
+		o.depends('mode', 'xgpon');
+		o.depends('mode', 'xgspon');
+		o.value('1', _('On (OLT Sends Local Time)'));
+		o.value('utc', _('On (OLT Sends UTC)'));
+		o.value('0', _('Disabled'));
+		o.default = '1';
+		o.rmempty = false;
+		/* zte-pond accepts olt_time 0/1/utc, plus olt_time_utc=1 as an alias for utc */
+		o.cfgvalue = function(section_id) {
+			var v = uci.get('pon', section_id, 'olt_time');
+			var u = uci.get('pon', section_id, 'olt_time_utc');
+			if (v == null || v === '')
+				return this.default;
+			v = String(v).toLowerCase();
+			if (v === '0')
+				return '0';
+			if (v === 'utc' || (u != null && u !== '' && String(u) !== '0'))
+				return 'utc';
+			return '1';
+		};
+		o.write = function(section_id, formvalue) {
+			uci.set('pon', section_id, 'olt_time', formvalue);
+			/* olt_time_utc=1 would override a later switch back to local time */
+			uci.unset('pon', section_id, 'olt_time_utc');
+		};
+
 		o = s.taboption('advanced', form.ListValue, 'mcast_gem', _('Multicast GEM Ports'),
 			_('How to admit the multicast GEM ports the OLT provisions. Auto admits a port when a dedicated VLAN sub-interface, the bare PON port, or an active IPTV IGMP group uses it; switch to On when IPTV shares a unicast VLAN without an OLT-provisioned MVLAN.'));
 		o.depends('mode', 'gpon');
@@ -696,6 +730,17 @@ return view.extend({
 		o.value('auto', _('Auto (Admit While Received)'));
 		o.value('on', _('On (Always Admit)'));
 		o.value('off', _('Off (Never Admit)'));
+		o.default = 'auto';
+		o.rmempty = true;
+
+		o = s.taboption('advanced', form.ListValue, 'mgmt_vlan', _('FTTR Management VLAN'),
+			_('Management VLAN provisioned by the FTTR master over OMCI. When accepted, interface pon_mgmt comes up on pon.VID for SSH and LuCI, separate from the user LAN. Any OLT also accepts an operator OLT\'s management VLAN and starts a DHCP client on it.'));
+		o.depends('mode', 'gpon');
+		o.depends('mode', 'xgpon');
+		o.depends('mode', 'xgspon');
+		o.value('auto', _('Auto (ZWRT FTTR Master Only)'));
+		o.value('off', _('Off (Ignore)'));
+		o.value('any', _('Any OLT'));
 		o.default = 'auto';
 		o.rmempty = true;
 

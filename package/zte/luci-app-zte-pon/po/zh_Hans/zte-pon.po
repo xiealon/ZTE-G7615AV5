@@ -246,6 +246,15 @@ msgstr "OMCI 发送 / IK 模式"
 msgid "OMCC Version"
 msgstr "OMCC 协议版本"
 
+msgid "Management VLAN"
+msgstr "管理 VLAN"
+
+msgid "Not provisioned"
+msgstr "未下发"
+
+msgid "No address"
+msgstr "无地址"
+
 msgid "Protocol & Reliability Counters"
 msgstr "协议帧统计与可靠性计数"
 
@@ -320,6 +329,9 @@ msgstr "NPU 硬件加速自动适配任意 %s.<VID> VLAN 接口"
 
 msgid "Tip: In Network → Interfaces, you can bind WAN (PPPoE/DHCP) to %s.<VLAN_ID> with any VLAN ID (1–4094), or swap WAN/LAN freely across Ethernet and PON ports with hardware flow offloading enabled."
 msgstr "提示：在「网络 → 接口」中，可直接将 WAN（PPPoE/DHCP）绑定到任意 VLAN ID（1–4094）的 %s.<VLAN_ID> 接口，或在所有电口与 PON 口间自由切换 WAN/LAN，NPU 硬件加速将自动生效。"
+
+msgid "PPPoE on an Ethernet port: remove the port from br-lan first. A PPPoE interface makes its port a WAN port in the NPU, whatever its firewall zone, so the session stays hardware offloaded; PPPoE over a br-lan port stays on the CPU."
+msgstr "在电口上拨 PPPoE：先把该口移出 br-lan。PPPoE 接口会让它的网口在 NPU 中成为 WAN 口（与防火墙区域无关），会话保持硬件加速；经 br-lan 网口拨号的 PPPoE 只能走 CPU。"
 
 msgid "Type"
 msgstr "类型"
@@ -549,8 +561,8 @@ msgstr "12 位字符+十六进制（如 STAR147BB740）或 16 位十六进制；
 msgid "PON MAC Address"
 msgstr "PON MAC 地址"
 
-msgid "Custom ONU MAC address for ISP OLT / EPON / IPoE MAC authentication (e.g. AA:BB:CC:DD:EE:FF). Blank uses factory MAC."
-msgstr "自定义 ONU MAC 地址，用于部分地区 OLT / EPON / IPoE MAC 认证（如 AA:BB:CC:DD:EE:FF）；留空使用出厂 MAC。"
+msgid "Custom ONU MAC address for ISP OLT / EPON / IPoE MAC authentication (e.g. AA:BB:CC:DD:EE:FF). Stored in /etc/config/network (device %s); blank uses factory MAC."
+msgstr "自定义 ONU MAC 地址，用于部分地区 OLT / EPON / IPoE MAC 认证（如 AA:BB:CC:DD:EE:FF）。保存于 /etc/config/network（设备 %s）；留空使用出厂 MAC。"
 
 msgid "LOID (Logical ONU ID)"
 msgstr "LOID（逻辑标识）"
@@ -563,6 +575,12 @@ msgstr "LOID 密码"
 
 msgid "Optional LOID password paired with the LOID above (max 12 chars)."
 msgstr "可选的 LOID 认证密码（最多 12 字符）。"
+
+msgid "FTTR Slave (Report FTTR LOID)"
+msgstr "FTTR 从光猫（上报 FTTR LOID）"
+
+msgid "Report the FTTR LOID instead of the LOID above to a ZWRT FTTR master, needed when it checks the LOID. Joining the FTTR network turns this on, unbinding restores it."
+msgstr "向 ZWRT 主光猫上报 FTTR LOID，而不是上面的 LOID；主光猫开启 LOID 认证时需要打开。加入 FTTR 组网时自动打开，解绑时恢复原值。"
 
 msgid "Registration ID / PLOAM Password"
 msgstr "Registration ID / PLOAM 认证密码"
@@ -609,8 +627,8 @@ msgstr "OMCI ME 7 备用镜像版本号（最多 14 字符）。"
 msgid "OMCC Protocol Version"
 msgstr "OMCC 协议版本"
 
-msgid "OMCI ME 257 OMCC version (blank = Auto: 0xa0 for GPON, 0xb4 for XG-PON/XGS-PON)."
-msgstr "OMCI ME 257 上报的 OMCC 版本（留空自动：GPON=0xa0，XG-PON/XGS-PON=0xb4）。"
+msgid "OMCI ME 257 OMCC version (GPON/XG-PON/XGS-PON only; unused in EPON. Blank = Auto: 0xa0 for GPON, 0xb4 for XG-PON/XGS-PON)."
+msgstr "OMCI ME 257 上报的 OMCC 版本（仅 GPON/XG-PON/XGS-PON 使用，EPON 无效；留空自动：GPON=0xa0，XG-PON/XGS-PON=0xb4）。"
 
 msgid "Auto (Mode Default)"
 msgstr "自动（随 PON 模式）"
@@ -708,8 +726,8 @@ msgstr "2 — 延迟兼容模式"
 msgid "Multicast GEM Ports"
 msgstr "组播 GEM 端口"
 
-msgid "How to admit the multicast GEM ports the OLT provisions. Auto admits a port only while a VLAN sub-interface or the bare PON port receives its traffic; switch to On if IPTV stops working."
-msgstr "OLT 下发的组播 GEM 端口如何放行。自动：只有某个 VLAN 子接口或裸 PON 口在接收它的流量时才放行；IPTV 不通时改成开启。"
+msgid "How to admit the multicast GEM ports the OLT provisions. Auto admits a port when a dedicated VLAN sub-interface, the bare PON port, or an active IPTV IGMP group uses it; switch to On when IPTV shares a unicast VLAN without an OLT-provisioned MVLAN."
+msgstr "OLT 下发的组播 GEM 端口放行策略。自动：当专用 VLAN 子接口、裸 PON 口或活跃 IPTV 组播组使用时放行；若 IPTV 与单播共用 VLAN 且 OLT 未下发 MVLAN，可切换为开启。"
 
 msgid "Auto (Admit While Received)"
 msgstr "自动（有接口接收才放行）"
@@ -719,6 +737,21 @@ msgstr "开启（始终放行）"
 
 msgid "Off (Never Admit)"
 msgstr "关闭（始终不放行）"
+
+msgid "FTTR Management VLAN"
+msgstr "FTTR 管理 VLAN"
+
+msgid "Management VLAN provisioned by the FTTR master over OMCI. When accepted, interface pon_mgmt comes up on pon.VID for SSH and LuCI, separate from the user LAN. Any OLT also accepts an operator OLT's management VLAN and starts a DHCP client on it."
+msgstr "FTTR 主光猫通过 OMCI 下发的管理 VLAN。接受后在 pon.VID 上启用接口 pon_mgmt，用于 SSH 和 LuCI 访问，与用户 LAN 隔离。选「任意 OLT」时也会接受运营商 OLT 下发的管理 VLAN，并在其上运行 DHCP 客户端。"
+
+msgid "Auto (ZWRT FTTR Master Only)"
+msgstr "自动（仅 ZWRT FTTR 主光猫）"
+
+msgid "Off (Ignore)"
+msgstr "关闭（忽略）"
+
+msgid "Any OLT"
+msgstr "任意 OLT"
 
 msgid "PON parameters saved and applied live."
 msgstr "PON 参数已保存并实时生效。"
@@ -1008,8 +1041,8 @@ msgstr "IPTV 绑定要求 1–4094 数值型 802.1Q VLAN ID，双侧 Untagged �
 msgid "IPTV Service ✓"
 msgstr "IPTV 业务 ✓"
 
-msgid "D-13 optical L2 bridge requires a numerical VLAN ID (1–4094) to build %s.<VID>."
-msgstr "D-13 纯二层光桥接需要 1–4094 数值型 VLAN ID 以建立 %s.<VID> 子接口。"
+msgid "Optical L2 bridge requires a numerical VLAN ID (1–4094) to build %s.<VID>."
+msgstr "纯二层光桥接需要 1–4094 数值型 VLAN ID 以建立 %s.<VID> 子接口。"
 
 msgid "Bridge to LAN"
 msgstr "桥接到 LAN"
@@ -1035,11 +1068,11 @@ msgstr "没有交给内核：PON 配置里的「组播 GEM 端口」设成了关
 msgid "Multicast VLAN %d ✓"
 msgstr "组播 VLAN %d ✓"
 
-msgid "Active OLT-pushed datapath mappings (%d entries) · One-click WAN, IPTV & D-13 bridge binding"
-msgstr "当前已生效的 OLT 业务流映射（共 %d 条）· 点击右侧按钮一键绑定 WAN、IPTV 与 D-13 光桥接"
+msgid "Active OLT-pushed datapath mappings (%d entries) · One-click WAN, IPTV & optical bridge binding"
+msgstr "当前已生效的 OLT 业务流映射（共 %d 条）· 点击右侧按钮一键绑定 WAN、IPTV 与纯二层光桥接"
 
-msgid "VID Derivation Rule (420 Driver): PASS uses %s.<VID>; PUSH_ANI (e.g. multicast UNI=Untagged, ANI=1) uses %s.<ANI_VID>; TRANSLATE defaults to %s.<ANI_VID> for zero-rewrite hardware offload; dual-side Untagged binds bare %s for WAN."
-msgstr "接口推导规则（对齐 420 驱动）：PASS 直接取 %s.<VID>；PUSH_ANI（如组播 UNI=Untagged, ANI=1）自动取 %s.<ANI_VID>；TRANSLATE 默认优先取 %s.<ANI_VID> 走驱动零改写直通快路径；双侧 Untagged 直接用裸 %s 绑 WAN。"
+msgid "VID Derivation Rule: PASS uses %s.<VID>; PUSH_ANI (e.g. multicast UNI=Untagged, ANI=1) uses %s.<ANI_VID>; TRANSLATE defaults to %s.<ANI_VID> for zero-rewrite hardware offload; dual-side Untagged binds bare %s for WAN."
+msgstr "接口推导规则：PASS 直接取 %s.<VID>；PUSH_ANI（如组播 UNI=Untagged, ANI=1）自动取 %s.<ANI_VID>；TRANSLATE 默认优先取 %s.<ANI_VID> 走硬件零改写直通路径；双侧 Untagged 直接用裸 %s 绑 WAN。"
 
 msgid "Actions"
 msgstr "操作"
@@ -1611,27 +1644,6 @@ msgstr "BOSA 尚未完成校准，校准成功前不显示原始 A2h 寄存器�
 msgid "Optical DDM telemetry is currently unavailable (N/A)."
 msgstr "光功率 DDM 数据当前不可用（N/A）。"
 
-msgid "Ready"
-msgstr "就绪"
-
-msgid "Starting"
-msgstr "启动中"
-
-msgid "Waiting for link"
-msgstr "等待链路"
-
-msgid "Waiting for O5"
-msgstr "等待 O5"
-
-msgid "Auth Failed"
-msgstr "认证失败"
-
-msgid "OAM Auth"
-msgstr "OAM 认证中"
-
-msgid "OAM Discovery"
-msgstr "OAM 发现中"
-
 msgid "ONUs found: %d"
 msgstr "已发现 ONU：%d 台"
 
@@ -1679,3 +1691,267 @@ msgstr "每台 ONU 只列一次，在本机监听期间向 OLT 注册后才会�
 
 msgid "Forget all recorded ONUs? This cannot be undone."
 msgstr "清除所有 ONU 记录？此操作无法撤销。"
+
+msgid "FTTR Slave Mode"
+msgstr "FTTR 从光猫模式"
+
+msgid "For a unit whose PON port is connected to the FTTR port of another ZWRT unit. Once that master is recognised, this unit joins its LAN: the PON port is bridged with the LAN ports, the LAN address is obtained by DHCP (an emergency 169.254.x.x link-local address is also kept) and the DHCP server of this unit is turned off. Your browser may lose access at the old IP after joining. The previous network settings return when this is turned off or the fibre is moved to a different OLT."
+msgstr "用于 PON 口接在另一台 ZWRT 主光猫 FTTR 口上的设备。识别到主光猫后，本机自动加入其局域网：PON 口与 LAN 口桥接，LAN 地址改为 DHCP 获取（同时保留 169.254.x.x 应急链路本地地址），并关闭本机 DHCP 服务器。加入后浏览器在旧 IP 上可能会断开，请改用主光猫分配的新 IP 访问。关闭此开关或光纤改接到其他 OLT 时恢复原网络配置。"
+
+msgid "FTTR Slave Hardware Forwarding"
+msgstr "FTTR 从光猫硬件转发"
+
+msgid "Enable NPU untagged GPON L2 bridge hardware forwarding while operating as an FTTR slave, offloading fibre traffic from CPU."
+msgstr "在 FTTR 从光猫模式下启用 NPU 无标签 GPON 二层桥接硬件转发，将光纤流量从 CPU 卸载至硬件。"
+
+msgid "FTTR Slave Auto-Join Mesh"
+msgstr "FTTR 从光猫自动加入 Mesh"
+
+msgid "Automatically enable Mesh agent mode and onboard to the upstream ZWRT FTTR master over fibre once joined to its LAN. Restores previous Mesh settings when leaving FTTR mode."
+msgstr "接入上级 ZWRT FTTR 主光猫局域网后，自动启用 Mesh 子节点模式并通过光纤免按键完成配对与 Wi-Fi 同步；退出 FTTR 从光猫模式时自动恢复原 Mesh 设置。"
+
+msgid "Select the optical line protocol matching your ISP OLT. Dual-module Combo optics detected (10G + 2.5G GPON). Select GPON when joining a ZWRT FTTR master as an FTTR slave."
+msgstr "选择与运营商 OLT 匹配的光路制式。检测到双模 Combo 光模块（10G + 2.5G GPON）；作为 FTTR 从光猫接入另一台 ZWRT 主光猫时请选择 GPON。"
+
+msgid "Automatically program factory BOSA optical lookup tables over I2C on startup."
+msgstr "启动时自动通过 I2C 写入出厂 BOSA 光模块校准查找表。"
+
+msgid "Sync System Time from OLT"
+msgstr "从 OLT 同步系统时间"
+
+msgid "Allow zte-pond to set system clock from OMCI OLT time announcements when NTP has not yet synchronized."
+msgstr "允许 zte-pond 在 NTP 尚未同步前，根据 OMCI OLT 下发的时间报文校准系统时钟。"
+
+msgid "On (OLT Sends Local Time)"
+msgstr "开启（OLT 下发本地时间）"
+
+msgid "On (OLT Sends UTC)"
+msgstr "开启（OLT 下发 UTC 时间）"
+
+msgid "FTTR Slave: Joined"
+msgstr "FTTR 从光猫：已接入"
+
+msgid "FTTR Slave: Waiting"
+msgstr "FTTR 从光猫：等待接入"
+
+msgid "FTTR Slave Mode Status"
+msgstr "FTTR 从光猫模式状态"
+
+msgid "PON port is bridged to br-lan under the upstream ZWRT FTTR master; manual WAN/IPTV/Bridge bindings are disabled while joined."
+msgstr "PON 口已桥接至 br-lan 并加入上级 ZWRT FTTR 主光猫局域网；接入期间手动 WAN / IPTV / 桥接绑定已禁用。"
+
+msgid "FTTR Slave Mode is enabled; waiting to recognise an upstream ZWRT FTTR master over GPON."
+msgstr "已开启 FTTR 从光猫模式，正在等待通过 GPON 识别上级 ZWRT FTTR 主光猫。"
+
+msgid "Joined Master LAN"
+msgstr "已加入主光猫局域网"
+
+msgid "Waiting for Master"
+msgstr "等待识别主光猫"
+
+msgid "Join Status"
+msgstr "接入状态"
+
+msgid "Joined (br-lan)"
+msgstr "已接入 (br-lan)"
+
+msgid "Hardware Forwarding"
+msgstr "硬件转发"
+
+msgid "NPU Active"
+msgstr "NPU 硬件直转已生效"
+
+msgid "Pending / Software"
+msgstr "待激活 / 软转"
+
+msgid "Emergency Link-Local IP"
+msgstr "应急链路本地地址"
+
+msgid "Managed automatically while joined in FTTR Slave Mode."
+msgstr "FTTR 从光猫模式接入期间由系统自动接管，无需手动绑定。"
+
+msgid "Provisioned GEM / T-CONT / VLAN Flows"
+msgstr "已下发的 GEM / T-CONT / VLAN 业务流"
+
+msgid "Provisioned LLID / VLAN Flows"
+msgstr "已下发的 LLID / VLAN 业务流"
+
+msgid "Applied"
+msgstr "已写入校准"
+
+msgid "Calibrated"
+msgstr "已校准"
+
+msgid "Partition Present"
+msgstr "校准分区就绪"
+
+msgid "Calibrating..."
+msgstr "校准中..."
+
+msgid "Missing"
+msgstr "缺失"
+
+msgid "Failed"
+msgstr "失败"
+
+msgid "DOWN"
+msgstr "离线"
+
+msgid "DORMANT"
+msgstr "休眠"
+
+msgid "LOWER DOWN"
+msgstr "底层断开"
+
+msgid "OAM Discovery Status"
+msgstr "OAM 发现状态"
+
+msgid "Assigned LLID"
+msgstr "已分配 LLID"
+
+msgid "MPCP GATE (Disc / Norm)"
+msgstr "MPCP GATE（发现 / 正常）"
+
+msgid "MPCP Reg / Req / Ack / Rpt"
+msgstr "MPCP 注册 / 请求 / 确认 / 报告"
+
+msgid "OAM RX / TX"
+msgstr "OAM 接收 / 发送"
+
+msgid "Triple Churning"
+msgstr "三重搅动加密"
+
+msgid "Active"
+msgstr "已启用"
+
+msgid "Inactive"
+msgstr "未启用"
+
+msgid "FEC / Codewords"
+msgstr "FEC / 码字统计"
+
+msgid "corr"
+msgstr "已纠正"
+
+msgid "uncorr"
+msgstr "不可纠"
+
+msgid "DS Sync / LLID Ctrl"
+msgstr "下行同步 / LLID 控制"
+
+msgid "EMAC EOP ERR / L1 / L2 Recov"
+msgstr "EMAC 帧尾错误 / L1 / L2 恢复"
+
+msgid "MPCP NACK / Dereg / CRC32"
+msgstr "MPCP 拒绝 / 注销 / CRC32 错误"
+
+msgid "UOPC Gap / Sel0"
+msgstr "UOPC 间隔 / 选择"
+
+msgid "NPPT RED US FEC"
+msgstr "NPPT 上行 FEC"
+
+msgid "Complete"
+msgstr "已完成"
+
+msgid "Pending"
+msgstr "进行中"
+
+msgid "ONUs found: %d (+%d replaced)"
+msgstr "已发现 ONU：%d 台（另有 %d 条已替换）"
+
+msgid "Registrations heard since the driver was loaded: %d"
+msgstr "驱动加载后监听到的注册消息：%d 条"
+
+msgid "Live EPON OAM Frame Capture Ring"
+msgstr "实时 EPON OAM 抓包环形缓冲区"
+
+msgid "Last 32 decoded EPON OAM messages from /dev/zte-pon hardware ring buffer"
+msgstr "来自 /dev/zte-pon 硬件环形缓冲区的最近 32 条已解码 EPON OAM 报文"
+
+msgid "Dump raw optical calibration partition containing factory BOSA lookup tables."
+msgstr "导出包含出厂 BOSA 光模块校准表的原始光校准分区。"
+
+msgid "zte-pon-mgr %s exited with code %d"
+msgstr "zte-pon-mgr %s 异常退出（退出码 %d）"
+
+msgid "Unsupported zte-pon-mgr command: %s"
+msgstr "不支持的 zte-pon-mgr 命令：%s"
+
+msgid "Ready"
+msgstr "就绪"
+
+msgid "Starting"
+msgstr "启动中"
+
+msgid "Waiting for link"
+msgstr "等待链路"
+
+msgid "Waiting for O5"
+msgstr "等待 O5"
+
+msgid "Auth Failed"
+msgstr "认证失败"
+
+msgid "OAM Auth"
+msgstr "OAM 认证中"
+
+msgid "OAM Discovery"
+msgstr "OAM 发现中"
+
+msgid "unset"
+msgstr "未设置"
+
+msgid "UCI"
+msgstr "UCI 配置"
+
+msgid "factory"
+msgstr "出厂"
+
+msgid "derived from MAC"
+msgstr "由 MAC 生成"
+
+msgid "vendor ID only, no MAC"
+msgstr "仅厂商 ID，无 MAC"
+
+msgid "PON optical master switch is set off (pon.main.enabled=%s) but not applied yet; the TX laser is still on."
+msgstr "PON 光模块总开关已设为关闭（pon.main.enabled=%s），但尚未应用；发射激光器仍处于开启状态。"
+
+msgid "PON optical master switch is off (pon.main.enabled=%s): the TX laser is kept dark and zte-pond is not started. Turn it on under PON Access → Parameters and click Save & Apply."
+msgstr "PON 光模块总开关已关闭（pon.main.enabled=%s）：发射激光器保持关断，zte-pond 未启动，所以不发光。请在「PON 光口接入 → 自定义参数」中开启并点击「保存并应用」。"
+
+msgid "PON driver is not loaded (/dev/zte-pon missing); there is no optical link."
+msgstr "PON 驱动未加载（缺少 /dev/zte-pon），没有光链路。"
+
+msgid "The %s SN \"%s\" is not a valid PON SN (4 letters/digits + 8 hex, or 16 hex). The driver does not accept it and keeps SN \"%s\"; OMCI uses SN \"%s\" (%s). The OLT may not recognise this ONU (stuck at O3)."
+msgstr "%s SN「%s」不是有效的 PON SN（4 位字母/数字 + 8 位十六进制，或 16 位十六进制）。驱动不接受该值，仍使用 SN「%s」；OMCI 使用 SN「%s」（%s）。OLT 可能无法识别此 ONU（会卡在 O3）。"
+
+msgid "Aux GPON BoB TX is not synced (aux_txp_synced=0, reg 0x6e=%s): the I2C write to the GN25L95 failed, the GPON laser may stay off and the ONU stays at O3."
+msgstr "辅助 GPON BoB 发射未同步（aux_txp_synced=0，寄存器 0x6e=%s）：写 GN25L95 的 I2C 失败，GPON 激光器可能不发光，ONU 会停在 O3。"
+
+msgid "Master switch is on but the TX laser is off (init_stage=%s). Use Apply or Re-init to bring it up."
+msgstr "总开关已开启，但发射激光器处于关闭状态（init_stage=%s）。可点击「应用配置」或「重置光口」拉起。"
+
+msgid "SN Invalid"
+msgstr "SN 无效"
+
+msgid "Aux BoB TX: n/a"
+msgstr "辅助 BoB 发射：不可用"
+
+msgid "debugfs status not readable"
+msgstr "无法读取 debugfs 状态"
+
+msgid "Aux BoB TX Synced"
+msgstr "辅助 BoB 发射已同步"
+
+msgid "Aux BoB TX Not Synced"
+msgstr "辅助 BoB 发射未同步"
+
+msgid "Driver SN \"%s\" differs from OMCI SN \"%s\" (%s); the last PON config may have been rejected by the driver (see the system log). The OLT may not recognise this ONU."
+msgstr "驱动 SN「%s」与 OMCI SN「%s」（%s）不一致；上一次 PON 配置可能被驱动拒绝（请查看系统日志）。OLT 可能无法识别此 ONU。"
+
+msgid "PON SerDes is disabled in the driver (Stop Laser, or the last apply failed). Use Apply or Re-init to bring it up."
+msgstr "驱动中 PON SerDes 处于关闭状态（点过「关闭激光」，或上一次应用失败）。可点击「应用配置」或「重置光口」拉起。"
+
+msgid "aux_txp_synced not reported by the driver"
+msgstr "驱动未报告 aux_txp_synced"

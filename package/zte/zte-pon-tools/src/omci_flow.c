@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static inline uint16_t flow_be16(const uint8_t *p)
 {
@@ -139,6 +140,12 @@ uint32_t zte_pon_scan_subif_hash(const char *netdev)
 	 */
 	if (pon_bare_port_in_use(netdev)) {
 		h ^= 0x5a5aU;
+		h *= 16777619U;
+	}
+	/* Re-evaluate untagged FTTR multicast GEM admission when zte-meshd
+	 * arms or disarms bare-port 0x893A blind-plug listening. */
+	if (access(ZTE_MESH_PON_LISTEN_FLAG, F_OK) == 0) {
+		h ^= 0xa5a5U;
 		h *= 16777619U;
 	}
 	return h;
@@ -287,9 +294,11 @@ bool zte_pon_mc_flow_in_use(const struct zte_pond_ctx *ctx,
 		return true;
 
 	/*
-	 * Admit untagged/unspec multicast/broadcast GEMs (0x0ffd / 0x0ffe)
-	 * strictly when attached to a ZWRT-FTTR mini-OLT so carrier ISP OLTs
-	 * retain full IPTV storm filtering.
+	 * Before pon joins br-lan, zte-meshd listens on bare pon for IEEE 1905.1
+	 * CTRL_ANNOUNCE frames carried over the FTTR mini-OLT untagged multicast /
+	 * broadcast GEMs (0x0ffd / 0x0ffe). zte-fttrd sets ME 131 equipment ID to
+	 * "ZWRT-FTTR" at step 0 and provisions 0x0ffd / 0x0ffe with ZTE_PON_VLAN_UNSPEC.
+	 * Gate strictly on ZWRT-FTTR so carrier ISP OLTs keep full IPTV storm filtering.
 	 */
 	if ((f->uni_vid == ZTE_PON_VLAN_UNTAGGED ||
 	     f->uni_vid == ZTE_PON_VLAN_UNSPEC) &&
@@ -1233,7 +1242,10 @@ void zte_omci_resolve_flows(struct zte_pond_ctx *ctx)
 								   &vid, 1U, vid)) {
 						if (bps[nbp].tp_type == 6U)
 							add_vid_unique(ctx->mcast_vids, &ctx->mcast_vid_cnt, 16U, vid);
-						else
+						/* A ZWRT master's management VLAN (IP host port) is not
+						 * a service VLAN: keep it out of the status and IPTV hints
+						 */
+						else if (!(bps[nbp].tp_type == 4U && ctx->olt_is_zwrt_fttr))
 							add_vid_unique(ctx->unicast_vids, &ctx->unicast_vid_cnt, 16U, vid);
 					}
 				}
@@ -1999,6 +2011,94 @@ void zte_omci_resolve_flows(struct zte_pond_ctx *ctx)
 			   ctx->service_ready ? 1U : 0U);
 }
 
+/*
+ * Management host provisioned by the OLT: an ME 47 bridge port with tp_type 4
+ * whose TP pointer is one of our ME 134, and an ME 84 on that bridge port with
+ * a VID list. The VID is the one of the first filter entry. This adds no flow:
+ * only ANI bridge ports make flows, and the bridge's wildcard PASS flow already
+ * carries the tagged VID. (A tp_type 4 port does count as a UNI port in
+ * bridge_uni_untagged_only(); the ZWRT master's model has no UNI ME 84.)
+ * ME 134 attr 1 bit 0x01 selects DHCP; otherwise attrs 4..6 give a static
+ * address, which needs a non-zero address and mask.
+ */
+void zte_omci_resolve_mgmt(const struct zte_pond_ctx *ctx,
+			   struct zte_mgmt_state *out)
+{
+	static const uint8_t zero4[4];
+	size_t i;
+
+	memset(out, 0, sizeof(*out));
+	if (!ctx->cfg.enabled || !ctx->channel_available ||
+	    zte_mode_is_epon(ctx->cfg.pon_mode))
+		return;
+	switch (ctx->cfg.mgmt_vlan) {
+	case ZTE_MGMT_VLAN_ANY:
+		break;
+	case ZTE_MGMT_VLAN_AUTO:
+		if (ctx->olt_is_zwrt_fttr)
+			break;
+		return;
+	default:
+		return;
+	}
+
+	for (i = 0; i < ctx->mib_count; i++) {
+		const struct zte_omci_me *bp = &ctx->mibs[i];
+		const struct zte_omci_me *ip, *vf;
+		uint16_t vid;
+
+		if (!bp->used || bp->class_id != 47U || bp->attrs[3].val[0] != 4U)
+			continue;
+		ip = zte_omci_find_me_const(ctx, 134, flow_be16(bp->attrs[4].val));
+		vf = zte_omci_find_me_const(ctx, 84, bp->entity_id);
+		if (!ip || !vf || vf->attrs[3].val[0] == 0U)
+			continue;
+		vid = flow_be16(vf->attrs[1].val) & 0x0fffU;
+		if (vid < 1U || vid > 4094U)
+			continue;
+
+		if (ip->attrs[1].val[0] & 0x01U) {
+			out->mode = ZTE_MGMT_DHCP;
+		} else if (memcmp(ip->attrs[4].val, zero4, 4) != 0 &&
+			   memcmp(ip->attrs[5].val, zero4, 4) != 0) {
+			out->mode = ZTE_MGMT_STATIC;
+			memcpy(out->ip, ip->attrs[4].val, 4);
+			memcpy(out->mask, ip->attrs[5].val, 4);
+			memcpy(out->gw, ip->attrs[6].val, 4);
+		} else {
+			continue;
+		}
+		out->vid = vid;
+		out->iphost_eid = ip->entity_id;
+		out->trusted = ctx->olt_is_zwrt_fttr;
+		return;
+	}
+}
+
+const char *zte_mgmt_vlan_to_str(uint8_t val)
+{
+	switch (val) {
+	case ZTE_MGMT_VLAN_OFF:
+		return "off";
+	case ZTE_MGMT_VLAN_ANY:
+		return "any";
+	default:
+		return "auto";
+	}
+}
+
+const char *zte_mgmt_mode_to_str(uint8_t mode)
+{
+	switch (mode) {
+	case ZTE_MGMT_DHCP:
+		return "dhcp";
+	case ZTE_MGMT_STATIC:
+		return "static";
+	default:
+		return "none";
+	}
+}
+
 static const char *vlan_act_label(uint8_t act)
 {
 	switch (act) {
@@ -2044,6 +2144,14 @@ void zte_pond_format_status_json(const struct zte_pond_ctx *ctx,
 	sb_appendf(sb, ",\"channel_available\":%s", ctx->channel_available ? "true" : "false");
 	sb_puts(sb, ",\"mcast_gem\":");
 	sb_put_json_str(sb, mcast_gem_to_str(ctx->cfg.mcast_gem));
+	sb_puts(sb, ",\"mgmt_vlan\":");
+	sb_put_json_str(sb, zte_mgmt_vlan_to_str(ctx->cfg.mgmt_vlan));
+	sb_puts(sb, ",\"mgmt_mode\":");
+	sb_put_json_str(sb, zte_mgmt_mode_to_str(ctx->mgmt_want.mode));
+	if (ctx->mgmt_want.mode != ZTE_MGMT_NONE)
+		sb_appendf(sb, ",\"mgmt_vid\":%u", (unsigned int)ctx->mgmt_want.vid);
+	else
+		sb_puts(sb, ",\"mgmt_vid\":null");
 	sb_appendf(sb, ",\"omcc_version\":%u", (unsigned int)ctx->cfg.omcc_ver);
 	sb_puts(sb, ",\"oam_profile\":");
 	sb_put_json_str(sb, ctx->cfg.oam_profile);

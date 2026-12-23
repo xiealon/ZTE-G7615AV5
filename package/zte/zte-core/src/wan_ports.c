@@ -271,9 +271,15 @@ static bool dt_uses_smac0(void)
 	return false;
 }
 
+/*
+ * USB WAN offload no longer needs a free SMAC0: where a GE port owns it
+ * (G100P lan5) the kernel sends USB egress straight to vport 47
+ * (npu.usb_wan_egress=auto|direct). The kernel still skips a USB device it
+ * cannot offload, so listing one here is harmless.
+ */
 static bool usb_wan_npu_supported(bool is_dsa)
 {
-	return !is_dsa && !soc_is_zx279132() && !dt_uses_smac0();
+	return !is_dsa && !soc_is_zx279132();
 }
 
 static bool has_usb_bus_ancestor_rel(const char *ifname)

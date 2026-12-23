@@ -1,13 +1,12 @@
 'use strict';
 /*
  * Host harness for the luci.zmesh RoomPON methods (roompon_query,
- * roompon_call, roompon_result, roompon_apply) and of switching Mesh off with
- * RoomPON on, against a fake zmesh-ctl. Run by
+ * roompon_call, roompon_result) against a fake zmesh-ctl. Run by
  * tests/test_roompon_rpc.sh.
  *
  *   ucode tests/test_roompon_rpc.uc <luci.zmesh stub> <dir>
  */
-import { readfile, unlink, writefile } from 'fs';
+import { readfile, writefile } from 'fs';
 
 const m = loadfile(ARGV[0])()['luci.zmesh'];
 const D = ARGV[1];
@@ -75,42 +74,6 @@ check(r.status == 9 && r.error == 'no such module', 'zmeshd error passed on as s
 reply('{"jsonrpc":"2.0","error":{"code":-32002,"message":"management-only mode (Mesh off)"}}');
 r = m.get_dashboard.call({ args: {} });
 check(r.service_running == false, 'dashboard: a management-only zmeshd is not a running Mesh');
-
-/* zmeshd service: run <call> with this RoomPON state, return the commands */
-function service_calls(mark, section, sock, fn) {
-	writefile(D + '/etc/zmesh', "config zmesh 'global'\n\toption enabled '1'\n\toption role 'controller'\n" +
-		(section || ''));
-	unlink(D + '/mark');
-	if (mark)
-		writefile(D + '/mark', '');
-	unlink(D + '/sock');
-	if (sock)
-		writefile(D + '/sock', '');
-	global.calls = [];
-	const res = fn();
-	return { res, cmds: join('\n', filter(global.calls, (c) => index(c, '/etc/init.d/zmeshd') >= 0)) };
-}
-const ON = "config roompon 'roompon'\n\toption enabled '1'\n";
-const OFF = "config roompon 'roompon'\n\toption enabled '0'\n";
-const NOOPT = "config roompon 'roompon'\n";
-const mesh_off = () => m.save_quick.call({ args: { payload: { enabled: false, ssid: 'Mesh-Test' } } });
-const apply = () => m.roompon_apply.call({ args: {} });
-
-let s = service_calls(true, ON, true, mesh_off).cmds;
-check(index(s, 'zmeshd enable ') >= 0 && index(s, 'zmeshd restart') >= 0 && index(s, 'disable') < 0,
-	'Mesh off, RoomPON on: zmeshd stays enabled');
-for (let c in [ [ true, OFF, 'off' ], [ true, NOOPT, 'without the option' ], [ true, null, 'not configured' ], [ false, ON, 'not built in' ] ]) {
-	s = service_calls(c[0], c[1], true, mesh_off).cmds;
-	check(index(s, 'zmeshd disable') >= 0 && index(s, 'zmeshd stop') >= 0 && index(s, 'restart') < 0,
-		'Mesh off, RoomPON ' + c[2] + ': zmeshd disabled and stopped');
-}
-s = service_calls(true, ON, false, apply);
-check(s.res.enabled == true && index(s.cmds, 'zmeshd enable ') >= 0 && index(s.cmds, 'zmeshd reload') >= 0,
-	'apply: RoomPON on, zmeshd not running: enabled and started');
-s = service_calls(true, ON, true, apply);
-check(s.res.enabled == true && s.cmds == '', 'apply: a running zmeshd is left to its trigger');
-s = service_calls(true, OFF, false, apply);
-check(s.res.enabled == false && s.cmds == '', 'apply: RoomPON off: nothing started');
 
 print(fails + ' failure(s)\n');
 exit(fails ? 1 : 0);

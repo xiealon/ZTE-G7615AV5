@@ -793,10 +793,13 @@ int rp_mf_check(const char *cmd, const char *const *kv, size_t nkv, int ssid_max
 	};
 	/* mf_mqtt fttr_get_encrypt: 1-5, 9, 10 (6-8 answer -2). */
 	static const char *const encrypt[] = { "1", "2", "3", "4", "5", "9", "10", NULL };
+	/* 11be: G2715V6; a slave without it (G1615) answers -3 and sets nothing */
 	static const char *const std24[] = {
-		"11b", "11g", "11bg", "11n", "11gn", "11bgn", "11ax", NULL,
+		"11b", "11g", "11bg", "11n", "11gn", "11bgn", "11ax", "11be", NULL,
 	};
-	static const char *const std5[] = { "11a", "11n", "11na", "11ac", "11ax", NULL };
+	static const char *const std5[] = {
+		"11a", "11n", "11na", "11ac", "11ax", "11be", NULL,
+	};
 	static const char *const power[] = { "100", "80", "60", "40", "20", NULL };
 	static const char *const widths[] = {
 		"20M", "40M", "Auto20M40M", "80M", "Auto20M40M80M", "160M",
@@ -899,6 +902,12 @@ int rp_mf_check(const char *cmd, const char *const *kv, size_t nkv, int ssid_max
 		}
 		if ((v = kv_get(kv, nkv, "FrequencyWidth")) && !in_list(v, widths)) {
 			*err = "FrequencyWidth must be 20M, 40M, Auto20M40M, 80M, Auto20M40M80M, 160M or Auto20M40M80M160M";
+			return -1;
+		}
+		/* The G2715V6 does not refuse 160M on 2.4G itself. */
+		if (v && strcmp(rt, "5G") && strcmp(v, "20M") && strcmp(v, "40M") &&
+		    strcmp(v, "Auto20M40M")) {
+			*err = "FrequencyWidth on 2.4G must be 20M, 40M or Auto20M40M";
 			return -1;
 		}
 		if ((v = kv_get(kv, nkv, "Channel")) && !canon_num(v, 3)) {

@@ -4,7 +4,7 @@
  *
  * Board description ported from the Heroicus ZWRT-G100S-17N3 fork
  * (zx279133-zte-g100s-17n3.dts at v1.4.4, GPL-2.0-only), 512 MiB part only,
- * with the FTTR mini-OLT wired as in zx279133-zte-g7615av5.dts.
+ * with ZWRT-Mod FTTR mini-OLT wiring (same as zx279133-zte-g7615av5.dts).
  * G100S and the 512 MiB G100P share this file; the 256 MiB G100P does not.
  *
  *  - SoC:      ZX279133 (133s Secure Boot), 512 MiB DDR3, ttyAMA0 @ 115200
@@ -61,6 +61,19 @@
 	};
 
 	reserved-memory {
+		/*
+		 * Hardware WOE DDR (woe@19200000): TX buffer pools, rings,
+		 * TKPLA, and the 18 MiB stock TCF queue descriptor pool.
+		 * 64 MiB at the G7615AV5 base: stock G100P band sizes (8192 +
+		 * 16384 x 1600 B TX buffers) plus TCF need 64 MiB.
+		 * Free in the G100P map (fixed: ipsec 0x8f800000, secmon
+		 * 0x9ff70000; FIT load window 0x88000000 is U-Boot only).
+		 */
+		woe_ddr_reserved: buffer@93000000 {
+			reg = <0x0 0x93000000 0x0 0x04000000>;
+			no-map;
+		};
+
 		/* cmdline patch=9ff70000: EL3 Secure Monitor / PSCI resident region */
 		secmon_reserved: buffer@9ff70000 {
 			reg = <0x0 0x9ff70000 0x0 0x00090000>;
@@ -351,10 +364,10 @@
 			compatible = "mediatek,mt76";
 			reg = <0x0000 0 0 0 0>;
 			/*
-			 * Staged in preinit by zte-wlan-caldata
-			 * (/lib/preinit/86_zte_wlan_caldata) from read-only JFFS2
-			 * "wlan" /caldata[0:7680]; placeholder MACs are derived
-			 * from the /paramtag factory MAC. Falls back to
+			 * Built at boot by zte-wlan-caldata (-m mt7990, preinit
+			 * and firmware hotplug) from read-only JFFS2 "wlan"
+			 * /caldata[0:7680] plus the factory Wi-Fi MACs from
+			 * /paramtag tags 0x0101/0x0102. Falls back to
 			 * mt7990_eeprom_2i5i.bin if that fails.
 			 */
 			mediatek,eeprom-file = "mediatek/mt7996/g100s-17n3-eeprom.bin";
@@ -392,6 +405,11 @@
 		 * UX3326 of G7615AV5 (1344 B bob_ux3326.bin). Read by zte-fttrd.
 		 */
 		zte,fttr-bob = "ux3326s";
+		/*
+		 * Stock tag 40970 of the G100P reads '1' (mini-OLT pontype 0x31):
+		 * 1.244G G.984 slaves and 2.488G ZTE symmetric slaves.
+		 */
+		zte,miniolt-pontype = "1";
 		/*
 		 * Board pins: GPIO3 and GPIO4 are outputs driven high. The stock
 		 * table (chip201_gpio_tbl) sits in the encrypted stock kernel; a
@@ -468,12 +486,38 @@
 	zte,companion-lan = <&zx201_lan>;
 	zte,companion-miniolt;
 	zte,companion-fttr;
+	/* MT7993 behind WOE: PPU overlay Variant C (connac3 RX), patch 791 */
+	zte,woe-rx-connac3;
 	phy-mode = "10gbase-r";
 
 	fixed-link {
 		speed = <10000>;
 		full-duplex;
 	};
+};
+
+/*
+ * Hardware Wi-Fi forwarding for the MT7993 (mt7996e ZTE WOE adapter, mt76
+ * patch 210): WOE0 = RRO 3.1 RXDMAD_C + TX ring 18, WOE1 = TX ring 19.
+ * mt7996e.zte_woe_en=0 keeps Wi-Fi on the CPU.
+ */
+&woe {
+	memory-region = <&woe_ddr_reserved>;
+	/*
+	 * Stock woe_global_cfg.dat band sizes + TCF queue mode (patches 792/793).
+	 * 64 MiB woe_ddr layout (0x93000000..0x97000000):
+	 *   band0   0x00000000..0x00d80000 (13.50 MiB: rings + 8192 x 1600 B)
+	 *   band1   0x00d80000..0x02780000 (26.00 MiB: rings + 16384 x 1600 B, BP +0x90000)
+	 *   TKPLA   0x02780000..0x027c0000 (256 KiB: 4096 x 8 B)
+	 *   TCF     0x027c0000..0x039c0000 (18.00 MiB: 15 sections, 384 queues, 16.84 MiB used)
+	 *   reorder 0x039c0000..0x04000000 (6.25 MiB tail, unused on MT7993 RRO 3.1)
+	 * npu.woe_tcf_mode=0 forces EXT mode for A/B comparison.
+	 */
+	zte,woe-band-tokens = <2048 7168>, <9216 16384>;
+	zte,woe-band-buffers = <8192 16384>;
+	zte,woe-tx-buf-size = <1600>;
+	zte,woe-tcf-queue-mode;
+	status = "okay";
 };
 
 &direct_ge_ports {
@@ -507,8 +551,13 @@
  * 512 MiB SPI-NAND, 256 KiB PEB, 4 KiB page. Partitions must stay
  * byte-identical to the Heroicus 464 MiB layout so both firmwares can
  * sysupgrade to each other:
- *  - u-boot, u-boot-env, others, parameter tags, wlan, usercfg, dbus (first 28 MiB) are
+ *  - u-boot, others, parameter tags, wlan, usercfg, dbus (first 28 MiB) are
  *    read-only.
+ *  - u-boot-env (single 128 KiB env at 0x300000) is read-only too: its
+ *    bootcmd=run zwrt_load_k zwrt_boot is written once, by the migration
+ *    (zttl / zte-g100-migrate in the RAM transit, whose DTS drops this
+ *    read-only) or over TTL. Nothing in this firmware writes it, so there
+ *    is no automatic fallback to another slot: a broken upgrade needs TTL.
  *  - kernel: 16 MiB @ 0x1c00000, bare FIT (U-Boot reads 0xf00000 bytes).
  *  - ubi: 464 MiB @ 0x2c00000 (stock kernel1 rest + kernel2 + framework +
  *    framework1 + plugin_data), ubi0:rootfs + ubi0:rootfs_data.
@@ -537,7 +586,7 @@
 				read-only;
 			};
 
-			partition@300000 {
+			g100s_env_part: partition@300000 {
 				label = "u-boot-env";
 				reg = <0x00300000 0x00080000>;
 				read-only;

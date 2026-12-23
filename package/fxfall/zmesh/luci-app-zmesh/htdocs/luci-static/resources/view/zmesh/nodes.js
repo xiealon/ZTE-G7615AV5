@@ -78,7 +78,7 @@ return view.extend({
 			bandControls[k] = { lv: lvSel, dbm: dbmIn };
 			return E('div', { 'class': 'zmesh-node-card', 'style': 'margin-top:8px;' }, [
 				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;gap:8px;' }, [
-					E('strong', {}, [ bandLabel + (' ' + _('Band')) ]),
+					E('strong', {}, bandLabel + (' ' + _('Band'))),
 					E('span', { 'class': 'zmesh-sub' }, [ (_('Current:') + ' ') + livePwr + (r.channel ? ((' ' + _('· Ch') + ' ') + r.channel) : '') ])
 				]),
 				E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('TX Power Level')), lvSel ]),
@@ -191,7 +191,7 @@ return view.extend({
 				if (!ht)
 					return;
 				htOpts.push(E('option', { 'value': ht, 'selected': curHtOv === ht ? 'selected' : null },
-					[ ht === 'auto' ? _('Auto Bandwidth (Auto)') : ht ]));
+					[ ht === 'auto' ? _('Auto Bandwidth (Auto)') : String(ht) ]));
 			});
 			var htSel = E('select', { 'class': 'zmesh-select' }, htOpts);
 
@@ -208,7 +208,7 @@ return view.extend({
 
 			bandControls[k] = { dis: disChk, ch: chSel, ht: htSel, pwr: pwrIn, lv: pwrLvSel, bi: biIn };
 			return E('div', { 'class': 'zmesh-node-card', 'style': 'margin-top:8px;' }, [
-				E('strong', {}, [ bandLabel + (' ' + _('Band')) ]),
+				E('strong', {}, bandLabel + (' ' + _('Band'))),
 				!is1905 ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Disable Radio Band')), disChk ]) : '',
 				E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Channel')), chSel ]),
 				(!is1905 || isTp || node.proto === 'zte-1905') ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Channel Width')), htSel ]) : '',
@@ -538,7 +538,7 @@ return view.extend({
 			var isOem = api.isOemStockProto(n.proto);
 			var isTpEasyMesh = (n.proto === 'tplink-easymesh' || n.proto === 'easymesh');
 			var isExtAp = (n.proto === 'ext-ap');
-			var nodeAdminUrl = !isLocal ? api.formatHostUrl(n.ip, isOem ? '/' : '/cgi-bin/luci/') : '';
+			var nodeAdminUrl = !isLocal ? api.formatHostUrl(n.ip, api.nodeWebPath(n)) : '';
 
 			var isOnline = isLocal || (n.online !== false && !n.blocked);
 			var isFttr = !!(n.fttr_merged || n.is_fttr_onu || n.backhaul_type === 'fttr');
@@ -564,6 +564,11 @@ return view.extend({
 				}, _('ubus Unreachable')));
 			} else if (isUbusUnauth) {
 				badges.push(api.pill('warn', _('ubus Auth Required')));
+			} else if (isOnline && n.need_admit) {
+				badges.push(E('span', {
+					'class': 'zmesh-pill warn',
+					'title': _('Allow it on the Network Topology page')
+				}, _('Not Allowed to Join Yet')));
 			} else {
 				var txTone = n.blocked ? 'err' : (!isOnline ? 'muted' : (n.tx_status === 'rolled_back' ? 'warn' : 'ok'));
 				var txText = n.blocked ? _('Isolated') : (!isOnline ? _('Offline') : (n.tx_status === 'rolled_back' ? _('Config Rolled Back') : (n.tx_status === 'applying' ? _('Syncing...') : _('Synced'))));

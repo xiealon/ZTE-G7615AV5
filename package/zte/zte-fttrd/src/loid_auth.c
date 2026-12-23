@@ -139,14 +139,12 @@ const char *fttr_loid_parse_cfg(struct fttr_cfg *cfg, const struct fttr_loid_opt
 		} else {
 			memcpy(cfg->loid, l, strlen(l));
 		}
-		if (cfg->loid_mode == FTTR_LOID_PW) {
-			if (!printable(p, FTTR_LOID_PW_LEN)) {
-				if (!err)
-					err = "loid_password is longer than 12 characters or not printable ASCII";
-			} else {
-				memcpy(cfg->loid_pw, p, strlen(p));
-				cfg->loid_pw_set = p[0] != '\0';
-			}
+		if (!printable(p, FTTR_LOID_PW_LEN)) {
+			if (!err)
+				err = "loid_password is longer than 12 characters or not printable ASCII";
+		} else {
+			memcpy(cfg->loid_pw, p, strlen(p));
+			cfg->loid_pw_set = p[0] != '\0';
 		}
 	}
 
@@ -239,7 +237,7 @@ bool fttr_loid_parse_set(const uint8_t c[32])
 }
 
 /* Leading printable ASCII of raw[0..n), NUL terminated; out has n + 1 bytes */
-static void fttr_printable_part(const uint8_t *raw, unsigned int n, char *out)
+void fttr_printable_part(const uint8_t *raw, unsigned int n, char *out)
 {
 	unsigned int end = 0;
 
@@ -248,6 +246,18 @@ static void fttr_printable_part(const uint8_t *raw, unsigned int n, char *out)
 		end++;
 	}
 	out[end] = '\0';
+}
+
+/* Lower case hex of raw[0..n); out has 2 * n + 1 bytes */
+void fttr_hex(const uint8_t *raw, unsigned int n, char *out)
+{
+	static const char digits[] = "0123456789abcdef";
+
+	for (unsigned int i = 0; i < n; i++) {
+		out[2U * i] = digits[raw[i] >> 4];
+		out[2U * i + 1U] = digits[raw[i] & 0x0fU];
+	}
+	out[2U * n] = '\0';
 }
 
 /*
@@ -343,6 +353,29 @@ void fttr_onu_auth_reset(const struct fttr_ctx *ctx, struct fttr_onu *o)
 	o->prov_phase = 0U;	/* OMCI_PROV_IDLE */
 	o->prov_step = 0U;
 	o->prov_resends = 0U;
+}
+
+/*
+ * gone, which may hold a LOID, is out of service: slaves refused because that
+ * LOID was in use (status 4) are asked again at the next poll instead of
+ * waiting out their back-off. To be called before fttr_onu_auth_reset() wipes
+ * the LOID. Not for a slave that is only made to range again: it would lose
+ * its LOID to the other one.
+ */
+void fttr_loid_released(struct fttr_ctx *ctx, const struct fttr_onu *gone)
+{
+	if (!gone->auth_loid_ok || gone->auth_state == FTTR_AUTH_REJECTED)
+		return;
+	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
+		struct fttr_onu *o = &ctx->onus[i];
+
+		if (o == gone || !o->present || !o->online ||
+		    o->auth_state != FTTR_AUTH_REJECTED || o->auth_status != 4U ||
+		    memcmp(o->auth_loid, gone->auth_loid, FTTR_LOID_LEN) != 0)
+			continue;
+		o->auth_backoff = ctx->cfg.loid_retry_sec;
+		o->auth_retry_mono = 0;
+	}
 }
 
 const char *fttr_loid_mode_name(uint8_t mode)

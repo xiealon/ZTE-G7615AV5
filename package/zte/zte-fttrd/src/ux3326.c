@@ -254,10 +254,6 @@ static int ux3326_find_i2c_bus(void)
 	return found_bus;
 }
 
-/*
- * Pulse ZX279201 GPIO 6 low 11ms -> high 2ms via kernel-masked /dev/peripheral
- * regmap_update_bits (fixes R16-BUG-03 on Linux 7.3.8 without CONFIG_GPIO_SYSFS).
- */
 static bool ux3326_read_dt_str(const char *path, char *buf, size_t len)
 {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -273,12 +269,8 @@ static bool ux3326_read_dt_str(const char *path, char *buf, size_t len)
 	return true;
 }
 
-/*
- * The BOSA behind the ZX279201 is named by the string property zte,fttr-bob
- * on the same node as zte,fttr-i2c. Boards without it carry a UX3326; an
- * unknown name keeps the laser off rather than guess.
- */
-enum fttr_bob_chip ux3326_detect_chip(void)
+/* A string property of the ZX279201 node (the one with zte,fttr-i2c) */
+bool fttr_dt_read_str(const char *prop, char *val, size_t len)
 {
 	static const char * const nodes[] = {
 		"/sys/firmware/devicetree/base/soc/spi@14f05000/ethernet-switch@0",
@@ -286,7 +278,7 @@ enum fttr_bob_chip ux3326_detect_chip(void)
 		"/sys/firmware/devicetree/base/soc/spi@10e06000/ethernet-switch@0",
 		NULL
 	};
-	char path[384], val[32];
+	char path[384];
 	bool found = false;
 	DIR *sd = opendir("/sys/bus/spi/devices");
 
@@ -297,16 +289,29 @@ enum fttr_bob_chip ux3326_detect_chip(void)
 			if (sde->d_name[0] == '.')
 				continue;
 			snprintf(path, sizeof(path),
-				 "/sys/bus/spi/devices/%s/of_node/zte,fttr-bob",
-				 sde->d_name);
-			found = ux3326_read_dt_str(path, val, sizeof(val));
+				 "/sys/bus/spi/devices/%s/of_node/%s",
+				 sde->d_name, prop);
+			found = ux3326_read_dt_str(path, val, len);
 		}
 		closedir(sd);
 	}
 	for (int i = 0; !found && nodes[i]; i++) {
-		snprintf(path, sizeof(path), "%s/zte,fttr-bob", nodes[i]);
-		found = ux3326_read_dt_str(path, val, sizeof(val));
+		snprintf(path, sizeof(path), "%s/%s", nodes[i], prop);
+		found = ux3326_read_dt_str(path, val, len);
 	}
+	return found;
+}
+
+/*
+ * The BOSA behind the ZX279201 is named by the string property zte,fttr-bob
+ * on the same node as zte,fttr-i2c. Boards without it carry a UX3326; an
+ * unknown name keeps the laser off rather than guess.
+ */
+enum fttr_bob_chip ux3326_detect_chip(void)
+{
+	char val[32];
+	bool found = fttr_dt_read_str("zte,fttr-bob", val, sizeof(val));
+
 	if (!found || strcmp(val, "ux3326") == 0)
 		return FTTR_BOB_UX3326;
 	if (strcmp(val, "ux3326s") == 0)
@@ -323,6 +328,10 @@ const char *ux3326_chip_name(uint8_t chip)
 	}
 }
 
+/*
+ * Pulse ZX279201 GPIO 6 low 11ms -> high 2ms via kernel-masked /dev/peripheral
+ * regmap_update_bits (fixes R16-BUG-03 on Linux 7.3.8 without CONFIG_GPIO_SYSFS).
+ */
 static void ux3326_hw_reset(struct fttr_ctx *ctx)
 {
 	if (ctx->periph_fd >= 0 &&
@@ -357,6 +366,15 @@ static int ux3326_i2c_write_reg(int fd, uint8_t reg, uint8_t val)
 	return ioctl(fd, I2C_RDWR, &data) < 0 ? -errno : 0;
 }
 
+/*
+ * Copies of the calibration found in the OEM partitions are cached here, so a
+ * restart does not mount them again. Private to root: a cache in /tmp could be
+ * planted by any local user before zte-fttrd starts, and only CRC is checked.
+ */
+#ifndef UX3326_CAL_DIR
+#define UX3326_CAL_DIR		"/var/run/zte-fttrd"
+#endif
+
 /* Factory calibration file of each BOSA: size includes the trailing CRC32 LE */
 struct ux3326_cal_desc {
 	const char *tag;
@@ -368,7 +386,7 @@ struct ux3326_cal_desc {
 };
 
 static const char * const ux3326_local_cands[] = {
-	"/tmp/bob_ux3326.bin",
+	UX3326_CAL_DIR "/bob_ux3326.bin",
 	"/etc/zte/bob_ux3326.bin",
 	"/lib/firmware/zte/bob_ux3326.bin",
 	"/tagparam/bob_ux3326.bin",
@@ -392,7 +410,7 @@ static const char * const ux3326_rel_names[] = {
  * are generic tables without a valid CRC and are never used here.
  */
 static const char * const ux3326s_local_cands[] = {
-	"/tmp/bob_ux3326s.bin",
+	UX3326_CAL_DIR "/bob_ux3326s.bin",
 	"/etc/zte/bob_ux3326s.bin",
 	"/lib/firmware/zte/bob_ux3326s.bin",
 	"/tagparam/bob_ux3326s.bin",
@@ -410,8 +428,8 @@ static const char * const ux3326s_rel_names[] = {
 static const struct ux3326_cal_desc ux3326_cal = {
 	.tag = "ux3326",
 	.size = UX3326_CAL_SIZE,
-	.cache = "/tmp/bob_ux3326.bin",
-	.cache_tmp = "/tmp/bob_ux3326.bin.tmp",
+	.cache = UX3326_CAL_DIR "/bob_ux3326.bin",
+	.cache_tmp = UX3326_CAL_DIR "/bob_ux3326.bin.tmp",
 	.local_cands = ux3326_local_cands,
 	.rel_names = ux3326_rel_names,
 };
@@ -419,8 +437,8 @@ static const struct ux3326_cal_desc ux3326_cal = {
 static const struct ux3326_cal_desc ux3326s_cal = {
 	.tag = "ux3326s",
 	.size = UX3326S_CAL_SIZE,
-	.cache = "/tmp/bob_ux3326s.bin",
-	.cache_tmp = "/tmp/bob_ux3326s.bin.tmp",
+	.cache = UX3326_CAL_DIR "/bob_ux3326s.bin",
+	.cache_tmp = UX3326_CAL_DIR "/bob_ux3326s.bin.tmp",
 	.local_cands = ux3326s_local_cands,
 	.rel_names = ux3326s_rel_names,
 };
@@ -441,11 +459,31 @@ const char *ux3326_cal_file_name(const struct ux3326_ctx *b)
 	return slash ? slash + 1 : name;
 }
 
+/* The cache directory exists, is a real directory of ours and closed to others */
+static bool ux3326_cal_dir_ok(void)
+{
+	struct stat st;
+
+	if (mkdir(UX3326_CAL_DIR, 0700) != 0 && errno != EEXIST)
+		return false;
+	if (lstat(UX3326_CAL_DIR, &st) != 0 || !S_ISDIR(st.st_mode) ||
+	    st.st_uid != geteuid())
+		return false;
+	if ((st.st_mode & 077) != 0 && chmod(UX3326_CAL_DIR, 0700) != 0)
+		return false;
+	return true;
+}
+
 static void ux3326_cache_cal_tmp(const struct ux3326_ctx *b,
 				 const struct ux3326_cal_desc *d)
 {
-	int cfd = open(d->cache_tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	int cfd;
 
+	if (!ux3326_cal_dir_ok())
+		return;
+	(void)unlink(d->cache_tmp);
+	cfd = open(d->cache_tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+		   0600);
 	if (cfd < 0)
 		return;
 	if (write(cfd, b->cal_buf, d->size) == (ssize_t)d->size) {
@@ -457,10 +495,30 @@ static void ux3326_cache_cal_tmp(const struct ux3326_ctx *b,
 	(void)unlink(d->cache_tmp);
 }
 
+/*
+ * A regular file only (O_NONBLOCK: a FIFO must not hang the daemon). The own
+ * cache must also be no link, owned by us and writable by nobody else.
+ */
+static int ux3326_open_cal(const char *path, bool own_cache)
+{
+	struct stat st;
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC |
+			    (own_cache ? O_NOFOLLOW : 0));
+
+	if (fd < 0)
+		return -1;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    (own_cache && (st.st_uid != geteuid() || (st.st_mode & 022) != 0))) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
 static bool ux3326_try_read_blob(const char *path, struct ux3326_ctx *b, bool cache_tmp,
 				 const struct ux3326_cal_desc *d)
 {
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	int fd = ux3326_open_cal(path, strcmp(path, d->cache) == 0);
 
 	if (fd < 0)
 		return false;
@@ -623,7 +681,8 @@ static int ux3326_load_cal_file(struct ux3326_ctx *b)
 		if (stat(blk_dev, &sb) != 0)
 			(void)mknod(blk_dev, S_IFBLK | 0600, makedev(31, (unsigned int)idx));
 		snprintf(mtd_src, sizeof(mtd_src), "mtd:%s", mtd_parts[p]);
-		snprintf(mnt_dir, sizeof(mnt_dir), "/tmp/.zte-fttr-cal-%d", (int)getpid());
+		snprintf(mnt_dir, sizeof(mnt_dir), "%s/cal-mnt-%d",
+			 ux3326_cal_dir_ok() ? UX3326_CAL_DIR : "/tmp", (int)getpid());
 		if (mkdir(mnt_dir, 0700) != 0)
 			continue;
 

@@ -12,6 +12,7 @@
 #define ZMESH_MOD_ABI_H
 
 #include <poll.h>
+#include <string.h>
 
 #include "zmesh_ir.h"
 
@@ -22,18 +23,20 @@ extern "C" {
 /*
  * v2: struct zmesh_mod_host_api gained bridge_if, is_agent_role, the
  * split-band 5G/5GH credentials, is_controller, the fronthaul table
- * pointer and peer_admitted.
- * v3: struct zmesh_mod_host_api gained run_dir, conf_gen, mgmt_only,
- * fttr_master, mesh_enabled and drop_client; struct zmesh_proto_ops gained
- * ipc_call, fill_pollfds and on_pollfds.
+ * pointer and peer_admitted. Modules built against v1 are refused by
+ * validate_desc().
  *
- * validate_desc() refuses modules of every other version: zmeshd reads the
- * v3 ops out of the module, and a v3 module reads the v3 host members.
+ * v3 (ZWRT-Mod): appended to v2, whose members keep their offsets:
+ * zmesh_mod_host_api run_dir, conf_gen, mgmt_only, fttr_master,
+ * mesh_enabled and drop_client; zmesh_proto_ops ipc_call, fill_pollfds and
+ * on_pollfds. v2 modules are refused too: zmeshd reads the v3 ops out of
+ * the module, and a v3 module reads the v3 host fields. zmeshd_ir.c locks
+ * the LP64 offsets.
  *
  * Layout rule: new members of zmesh_mod_host_api, zmesh_proto_ops and the
  * structs they point to are appended at the end, never inserted or
- * reordered, and every such change bumps this version. zmeshd_ir.c locks
- * the LP64 offsets.
+ * reordered, and every such change bumps this version (v3 appends after
+ * peer_admitted / exec_action).
  */
 #define ZMESH_MOD_ABI_VERSION   3U
 #define ZMESH_MOD_ENTRY_SYMBOL  "zmesh_mod_get_desc"
@@ -158,6 +161,12 @@ struct zmesh_mod_host_api {
 
 	char     bridge_if[32];
 	bool     is_agent_role;
+	/*
+	 * Split-band fronthaul as configured (#386): used only when split_band
+	 * is set and that band's ssid is not empty; an empty passphrase or a
+	 * zero akm_mask next to a set ssid means the 2.4G one. Read 5G through
+	 * zmesh_host_band_cred().
+	 */
 	bool     split_band;
 	char     ssid_5g[33];
 	char     passphrase_5g[65];
@@ -168,12 +177,11 @@ struct zmesh_mod_host_api {
 
 	/* OEM policy answers (zte_oem ACD) */
 	bool                               is_controller;
-	const struct zmesh_host_fronthaul *fronthaul;  /* NULL: ACD off (zte_acd=0) or mgmt_only */
+	const struct zmesh_host_fronthaul *fronthaul;  /* NULL: ACD off (zte_acd=0) */
 	/*
 	 * Whether the host would admit src_mac as an agent now (with the 1905
 	 * WSC gate: pairing window, enrolled, or on a trusted port), for
-	 * modules that answer OEM policy queries (ZTE ACD) or manage stock
-	 * slaves (RoomPON). NULL: no gate, everyone.
+	 * modules that answer OEM policy queries. NULL: no gate, everyone.
 	 */
 	bool (*peer_admitted)(void *host_ctx, const uint8_t src_mac[6]);
 
@@ -198,6 +206,45 @@ struct zmesh_mod_host_api {
 	void (*drop_client)(void *host_ctx, const uint8_t node_al[6],
 			    const uint8_t sta_mac[6], uint8_t source_mask);
 };
+
+/*
+ * Fronthaul a module pushes to a node radio of band (0=2.4G, 1=5G, 2=6G;
+ * 6G follows 5G). Any out pointer may be NULL.
+ */
+static inline void zmesh_host_band_cred(const struct zmesh_mod_host_api *host,
+					uint8_t band, const char **ssid,
+					const char **passphrase, uint8_t *akm_mask)
+{
+	bool hi = (host && host->split_band && band >= 1U &&
+		   host->ssid_5g[0] != '\0');
+
+	if (ssid)
+		*ssid = !host ? "" : (hi ? host->ssid_5g : host->ssid);
+	/* An empty 5G passphrase or zero 5G AKM takes the 2.4G one (as #386) */
+	if (passphrase)
+		*passphrase = !host ? "" :
+			      ((hi && host->passphrase_5g[0]) ? host->passphrase_5g : host->passphrase);
+	if (akm_mask)
+		*akm_mask = !host ? 0U :
+			    ((hi && host->akm_mask_5g != 0U) ? host->akm_mask_5g : host->akm_mask);
+	/* An open 5G never inherits the 2.4G passphrase (as #386) */
+	if (passphrase && hi &&
+	    ((host->akm_mask_5g != 0U ? host->akm_mask_5g : host->akm_mask) & 0x04U) != 0U)
+		*passphrase = "";
+}
+
+/* True when 5G is pushed with other credentials than 2.4G. */
+static inline bool zmesh_host_5g_differs(const struct zmesh_mod_host_api *host)
+{
+	const char *s5, *k5;
+	uint8_t a5;
+
+	if (!host || !host->split_band || host->ssid_5g[0] == '\0')
+		return false;
+	zmesh_host_band_cred(host, 1U, &s5, &k5, &a5);
+	return strcmp(s5, host->ssid) != 0 || strcmp(k5, host->passphrase) != 0 ||
+	       a5 != host->akm_mask;
+}
 
 struct zmesh_proto_ops {
 	/*

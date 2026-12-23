@@ -1556,7 +1556,7 @@ emit_status_json() {
 		opt60_prev="$(build_option60_payload_hex 2>/dev/null || true)"
 		opt60_act="$(get_active_opt60_hex 2>/dev/null || true)"
 		[ -n "${opt60_act}" ] || opt60_act="${opt60_prev}"
-		ubus_wan="$(ubus -S call network.interface.zte_iptv_wan status 2>/dev/null || true)"
+		ubus_wan="$(ubus -t 2 -S call network.interface.zte_iptv_wan status 2>/dev/null || true)"
 		if [ -n "${ubus_wan}" ] && [ -r /usr/share/libubox/jshn.sh ]; then
 			tmp_ubus="/tmp/.zte-iptv-ubus.$$"
 			(

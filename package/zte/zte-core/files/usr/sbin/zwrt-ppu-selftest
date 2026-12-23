@@ -907,16 +907,8 @@ test_10_flowtable_hw() {
 	[ -n "$_rt" ] && _detail="$_detail; reasons: $_rt"
 	if [ "$_st" = "warming" ] || [ "$_conn" -eq 0 ]; then
 		record_result "10.flowtable-hw-share" "SKIP" "no flowtable connections sampled yet (status=${_st:-?}); $_detail"
-	elif [ "$_d_quar" -gt 0 ] || { [ -n "$_f_rc" ] && [ "$_f_rc" != "0" ]; }; then
+	elif [ "$_hw" -eq 0 ] || [ "$_d_uns" -gt 0 ] || [ "$_d_quar" -gt 0 ] || [ "$_f_ref" -gt 0 ]; then
 		record_result "10.flowtable-hw-share" "FAIL" "$_detail"
-	elif [ "$_hw" -eq 0 ]; then
-		if [ "$_scan" -eq 1 ] && [ "$_d_uns" -gt 0 ] && [ "$_d_retry" -eq 0 ] && [ "$_d_unt" -eq 0 ]; then
-			record_result "10.flowtable-hw-share" "SKIP" "only unsupported/software flows active; $_detail"
-		elif [ "$_f_sub" -gt 0 ] && [ "$_f_ref" -gt 0 ]; then
-			record_result "10.flowtable-hw-share" "FAIL" "$_detail"
-		else
-			record_result "10.flowtable-hw-share" "SKIP" "no hardware-offloaded flows sampled yet; $_detail"
-		fi
 	else
 		record_result "10.flowtable-hw-share" "PASS" "$_detail"
 	fi

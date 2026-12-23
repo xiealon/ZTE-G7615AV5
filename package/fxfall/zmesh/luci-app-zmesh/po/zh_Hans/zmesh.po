@@ -622,6 +622,24 @@ msgstr "作为母路由开启并配对 (120s)"
 msgid "Join Controller as Agent (120s)"
 msgstr "作为子路由接入母路由 (120s)"
 
+msgid "This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it."
+msgstr "本机是经光纤桥接到主猫的 FTTR 从猫。解绑后恢复为独立路由（192.168.1.1）并停止自动重新接入，直到在本机快速设置里把 Mesh 从关闭改为启用，或在 Mesh 启用时把节点角色选为“子节点 (Agent)”并保存，或在本机点击“恢复自动接入”。按 WPS 键不会解除。"
+
+msgid "Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role."
+msgstr "自动接入已暂停：本机已从 FTTR 主猫解绑，或在本机关闭了 Mesh。如需重新接入，请点击“恢复自动接入”，或在快速设置里把 Mesh 从关闭改为启用，或在 Mesh 启用时把节点角色选为“子节点 (Agent)”并保存。"
+
+msgid "Resume Automatic Join"
+msgstr "恢复自动接入"
+
+msgid "Allow the FTTR master to adopt this device again over fibre? Once adopted it becomes a bridged slave and its standalone router settings (192.168.1.1, DHCP) are replaced."
+msgstr "允许 FTTR 主猫通过光纤重新接入本机？接入后本机成为桥接从猫，独立路由设置（192.168.1.1、DHCP）将被替换。"
+
+msgid "Confirm Resume"
+msgstr "确认恢复"
+
+msgid "Automatic join resumed; the device is adopted once the FTTR master is reachable over fibre and OLT authentication has passed."
+msgstr "已恢复自动接入；光纤连通主猫且 OLT 认证通过后，本机将被自动接入。"
+
 msgid "Unbind & Restore Standalone Router"
 msgstr "解绑恢复独立路由"
 
@@ -1864,6 +1882,23 @@ msgstr "光路弱光"
 msgid "Optical Details"
 msgstr "光路详情"
 
+msgid "Not supported by the Wi-Fi driver of this router"
+msgstr "本机无线驱动不支持"
+
+msgid "Takes effect after this router reboots (the driver reads it only at load time); a zte_woe_en=0 written by hand in /etc/modules.d is left alone"
+msgstr "本机重启后生效（驱动只在加载时读取）；/etc/modules.d 里手动写的 zte_woe_en=0 不会被改动"
+
+msgid "Changed, reboot to apply"
+msgstr "已修改，重启后生效"
+
+msgid "Turned off by hand in /etc/modules.d"
+msgstr "已在 /etc/modules.d 中手动关闭"
+
+msgid "Allow FTTR Cascade"
+msgstr "允许 FTTR 级联"
+
+msgid "Off by default (strict 1:N star). When on, a unit whose own FTTR port is active may still join over its PON uplink and keeps its local mini-OLT (daisy chain)"
+msgstr "默认关闭（严格 1:N 星型组网）；开启后，已启用下行 FTTR 光口的设备也可通过 PON 上行级联接入，并保留本机 mini-OLT（菊花链）"
 msgid "Seamless Roaming Engine"
 msgstr "无缝漫游引擎"
 
@@ -2016,3 +2051,24 @@ msgstr "NPU 零 CPU 无线硬件卸载（已修改，待重启生效）"
 
 msgid "Settings saved. Reboot required for mt7915e WOE offload change to take effect."
 msgstr "高级配置已保存。mt7915e WOE 硬件卸载开关变更需重启后生效。"
+
+msgid "Not allowed to join yet · no Wi-Fi settings"
+msgstr "尚未允许加入 · 未下发 Wi-Fi 设置"
+
+msgid "Not Allowed to Join Yet"
+msgstr "尚未允许加入"
+
+msgid "Allow it on the Network Topology page"
+msgstr "请在“网络拓扑”页允许该节点加入"
+
+msgid "Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings."
+msgstr "节点“%s”已连接，但尚未允许加入，因此不会获得 Wi-Fi 设置。"
+
+msgid "Allow to Join"
+msgstr "允许加入"
+
+msgid "Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours."
+msgstr "确认允许节点“%s”加入？该节点将获得您的 Wi-Fi 名称和密码，请只允许您自己的设备。"
+
+msgid "Node allowed; it fetches the Wi-Fi settings within seconds"
+msgstr "已允许该节点加入，几秒内会自动获取 Wi-Fi 设置"

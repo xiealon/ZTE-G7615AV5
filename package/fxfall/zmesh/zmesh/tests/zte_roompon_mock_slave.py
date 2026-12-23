@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """
 End-to-end test of RoomPON in zmeshd (zte_oem module) against a mock stock
-G1615 slave. ubus() below sends an op through zmesh.mod.call and returns its
-status, which is numbered as the ubus status codes.
+G1615 slave. Ported from the zte-roompond test: the same checks, the calls
+go to zmesh.mod.call (op = the former ubus method) instead of ubus.
 
 The mock speaks what the G1615 /bin/fttr (V3.0.6P2N3) sends, taken from the
-binary (not from roompon.c): report_roompon_slave_cap 0x14ca0 (zlib, plain
+binary (not from roompond): report_roompon_slave_cap 0x14ca0 (zlib, plain
 names, only handled M->S ids), report BR0 0x1bad8, STA info 0x1bf80,
 notify_roompon_slave_event_buf 0x1885c (MAC + BE event + body), and it
 checks what the master sends against the AV5 master layouts.
@@ -347,7 +347,7 @@ def result_of(res, raw):
 
 
 def ubus_raw_call(method, args=None, tmo=30):
-    """One zmesh.mod.call op: waits on the ticket, rc = status."""
+    """The former 'ubus call zte.roompon': waits on the ticket, rc = status."""
     p = {"op": method}
     p.update(args or {})
     try:
@@ -480,7 +480,7 @@ def main():
     state = os.path.join(WORK, "roompon.json")
     if os.path.exists(state):
         os.unlink(state)
-    log = open(os.path.join(WORK, "zmeshd.log"), "w")
+    log = open(os.path.join(WORK, "roompond.log"), "w")
     # tests/zte_roompon_fail_bind.so makes bind() to the upgrade port fail
     # while FAIL_BIND exists, SO_BINDTODEVICE of a listener while
     # FAIL_BIND.dev does (forced upgrade test).
@@ -546,7 +546,7 @@ def main():
     srv.start()
 
     rc, st, _ = ubus("status")
-    check(rc == 0 and st and st["listening"] and st["port"] == 23003, "status, listening")
+    check(rc == 0 and st and st["listening"] and st["port"] == 23003, "ubus status, listening")
     check(st and "wan_state" not in st and "wan_interface" not in st and
           st.get("push_wanled") is True and st.get("force_channel") == "off",
           "status: no WAN state (not probed), push_wanled on, force_channel off")
@@ -619,7 +619,7 @@ def main():
     sl = (lst or {}).get("slaves", [])
     check(rc == 0 and len(sl) == 1 and sl[0]["mac"] == SLAVE_MAC17 and sl[0]["registered"]
           and sl[0]["online"] and sl[0]["clients"] == 1 and sl[0].get("SN") == "ZTEGFAKE0001"
-          and sl[0].get("mf") and sl[0].get("zscp"), "list shows the slave")
+          and sl[0].get("mf") and sl[0].get("zscp"), "ubus list shows the slave")
     sta2 = json.loads(json.dumps(sta))
     sta2["parameter"]["MAC"] = "b1b2b3b4b5b6"
     sta2["parameter"]["ParentMac"] = ""
@@ -1172,7 +1172,7 @@ def zscp_tests(restart_with):
           isinstance(P.get("SequenceId"), str) and all(isinstance(v, str) for v in P.values()),
           "event 17 body: string id, lowercase parameter, MAC = slave 12 hex upper: %s" % req)
     check(rc == 0 and out.get("ok") and out.get("via") == "zscp" and "mf" not in out and
-          out["response"]["result"]["FSUList"]["Num"] == "1", "sfu_info answered over event 16")
+          out["response"]["result"]["FSUList"]["Num"] == "1", "ubus sfu_info answered over event 16")
     rc, info, _ = ubus("info", {"mac": Z1_MAC17})
     check(rc == 0 and info.get("sfu_info", {}).get("CpuPercent") == "9",
           "GET_FSU_INFO FSUList cached as sfu_info")
@@ -1776,7 +1776,7 @@ finally:
     off = [(sv.mac, e[2].hex()) for sv in SERVERS for e in sv.events
            if e[1] == 5 and e[2] not in (LED_ON, bytes.fromhex("00000001"))]
     check(SERVERS and not off, "event 5 only ever LED on (bar the raw push test): %s" % off)
-    log = os.path.join(WORK, "zmeshd.log")
+    log = os.path.join(WORK, "roompond.log")
     if os.path.exists(log):
         text = open(log).read()
         check(FAKE_PSK in text and FAKE_VRDAT in text and "registered again" in text,

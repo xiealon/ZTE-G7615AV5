@@ -1559,31 +1559,12 @@ static bool zaudit_rule_match_entry(const struct zaudit_rule *r,
 	}
 }
 
-/*
- * Cache the local minute conversion for the current UTC-minute bucket.
- * localtime_r() on musl may resolve /etc/TZ and costs tens of microseconds;
- * rule evaluation and report aggregation call this for every history record.
- */
-static uint16_t zaudit_local_minute_cached(uint64_t epoch)
-{
-	static uint64_t cached_bucket = UINT64_MAX;
-	static uint16_t cached_min;
-
-	uint64_t bucket = epoch / 60U;
-
-	if (bucket != cached_bucket) {
-		cached_bucket = bucket;
-		cached_min = zaudit_local_minute(epoch);
-	}
-	return cached_min;
-}
-
 static void zaudit_eval_rules(const struct zaudit_entry *e, uint32_t add_hits)
 {
 	char target[ZTE_NPU_AUDIT_HOST_LEN];
 	uint64_t now = (uint64_t)time(NULL);
 	uint64_t mono = zaudit_mono_sec();
-	uint16_t now_min = zaudit_local_minute_cached(now);
+	uint16_t now_min = zaudit_local_minute(now);
 
 	if (g_loading_persist || add_hits == 0U)
 		return;
@@ -3306,99 +3287,37 @@ static int zaudit_cmp_sum_rule(const void *a, const void *b)
 	return 0;
 }
 
-#define ZAUDIT_SUM_DHASH_N	1024U
-#define ZAUDIT_SUM_DNONE	0xffffU
-
-struct zaudit_sum_dmap {
-	uint16_t head[ZAUDIT_SUM_DHASH_N];
-	uint16_t next[ZAUDIT_MAX_DOMAINS];
-	uint32_t low_idx;
-	uint64_t low_hits;
-	bool low_valid;
-};
-
-static uint32_t zaudit_sum_host_hash(const char *s)
-{
-	uint32_t h = 2166136261U;
-
-	for (; s && *s; s++) {
-		h ^= (uint8_t)*s;
-		h *= 16777619U;
-	}
-	return h;
-}
-
-static void zaudit_sum_dmap_init(struct zaudit_sum_dmap *m)
-{
-	for (uint32_t i = 0; i < ZAUDIT_SUM_DHASH_N; i++)
-		m->head[i] = ZAUDIT_SUM_DNONE;
-	memset(m->next, 0, sizeof(m->next));
-	m->low_idx = 0U;
-	m->low_hits = UINT64_MAX;
-	m->low_valid = false;
-}
-
 static void zaudit_sum_add_domain(struct zaudit_sum_domain *arr, uint32_t *cnt,
 				  uint32_t cap, const char *host, uint64_t hits,
-				  uint64_t block, struct zaudit_sum_dmap *m)
+				  uint64_t block)
 {
-	uint32_t h;
-	uint16_t p;
+	uint32_t low = 0;
 
-	if (!host || !host[0] || !cap || !m)
+	if (!host || !host[0])
 		return;
-	h = zaudit_sum_host_hash(host) & (ZAUDIT_SUM_DHASH_N - 1U);
-	for (p = m->head[h]; p != ZAUDIT_SUM_DNONE; p = m->next[p]) {
-		if (!strcmp(arr[p].host, host)) {
-			arr[p].hits = zaudit_sat_add(arr[p].hits, hits);
-			arr[p].block = zaudit_sat_add(arr[p].block, block);
-			if (p == m->low_idx)
-				m->low_valid = false;
+	for (uint32_t i = 0; i < *cnt; i++) {
+		if (!strcmp(arr[i].host, host)) {
+			arr[i].hits = zaudit_sat_add(arr[i].hits, hits);
+			arr[i].block = zaudit_sat_add(arr[i].block, block);
 			return;
 		}
+		if (arr[i].hits < arr[low].hits)
+			low = i;
 	}
 	if (*cnt < cap) {
 		struct zaudit_sum_domain *d = &arr[(*cnt)++];
-		uint32_t ni = (uint32_t)(d - arr);
 
 		memset(d, 0, sizeof(*d));
 		snprintf(d->host, sizeof(d->host), "%s", host);
 		d->hits = hits;
 		d->block = block;
-		m->next[ni] = m->head[h];
-		m->head[h] = (uint16_t)ni;
-		m->low_valid = false;
 		return;
 	}
-	if (!m->low_valid) {
-		uint32_t low = 0U;
-
-		for (uint32_t i = 1U; i < *cnt; i++)
-			if (arr[i].hits < arr[low].hits)
-				low = i;
-		m->low_idx = low;
-		m->low_hits = arr[low].hits;
-		m->low_valid = true;
-	}
-	if (arr[m->low_idx].hits >= hits)
-		return;
-	{
-		uint32_t li = m->low_idx;
-		uint32_t oh = zaudit_sum_host_hash(arr[li].host) &
-			      (ZAUDIT_SUM_DHASH_N - 1U);
-		uint16_t *pp = &m->head[oh];
-
-		while (*pp != ZAUDIT_SUM_DNONE && *pp != li)
-			pp = &m->next[*pp];
-		if (*pp == li)
-			*pp = m->next[li];
-		memset(&arr[li], 0, sizeof(arr[li]));
-		snprintf(arr[li].host, sizeof(arr[li].host), "%s", host);
-		arr[li].hits = hits;
-		arr[li].block = block;
-		m->next[li] = m->head[h];
-		m->head[h] = (uint16_t)li;
-		m->low_valid = false;
+	if (arr[low].hits < hits) {
+		memset(&arr[low], 0, sizeof(arr[low]));
+		snprintf(arr[low].host, sizeof(arr[low].host), "%s", host);
+		arr[low].hits = hits;
+		arr[low].block = block;
 	}
 }
 
@@ -3453,7 +3372,6 @@ static int zaudit_ubus_summary(struct ubus_context *ctx,
 	struct zaudit_sum_bucket buckets[ZAUDIT_SUMMARY_BUCKETS];
 	static struct zaudit_sum_domain top_d[ZAUDIT_MAX_DOMAINS];
 	static struct zaudit_sum_client top_c[ZAUDIT_MAX_CLIENTS];
-	struct zaudit_sum_dmap dmap;
 	struct zaudit_sum_rule top_r[ZAUDIT_TOP_RULES_N];
 	uint32_t req_window = 3600U, top_dc = 0, top_cc = 0, top_rc = 0;
 	uint32_t records = 0, uniq_d = 0, uniq_c = 0, rules_enabled = 0;
@@ -3491,7 +3409,6 @@ static int zaudit_ubus_summary(struct ubus_context *ctx,
 	memset(top_d, 0, sizeof(top_d));
 	memset(top_c, 0, sizeof(top_c));
 	memset(top_r, 0, sizeof(top_r));
-	zaudit_sum_dmap_init(&dmap);
 
 	if (all_time) {
 		uint64_t min_ts = 0;
@@ -3583,7 +3500,7 @@ static int zaudit_ubus_summary(struct ubus_context *ctx,
 		if (e->host[0])
 			zaudit_sum_add_domain(top_d, &top_dc, ZAUDIT_MAX_DOMAINS,
 					      e->host, hits,
-					      is_block ? hits : 0, &dmap);
+					      is_block ? hits : 0);
 		if (!zaudit_mac_is_zero(e->mac))
 			zaudit_sum_add_client(top_c, &top_cc, ZAUDIT_MAX_CLIENTS,
 					      e->mac, hits,
@@ -4192,82 +4109,34 @@ struct zaudit_rep_row {
 	uint64_t blocks;
 };
 
-struct zaudit_rep_tab {
-	struct zaudit_rep_row *rows;
-	uint32_t *slots;
-	uint32_t count;
-	uint32_t cap;
-	uint32_t mask;
-	bool dropped;
-};
-
-static uint32_t zaudit_rep_hash(const char *s)
+static void zaudit_rep_add(struct zaudit_rep_row *rows, uint32_t *count,
+			    const char *key, uint32_t hits, uint8_t action,
+			    bool *dropped)
 {
-	uint32_t h = 2166136261U;
-
-	for (; s && *s; s++) {
-		h ^= (uint8_t)*s;
-		h *= 16777619U;
+	for (uint32_t i = 0; i < *count; i++) {
+		if (!strcmp(rows[i].key, key)) {
+			rows[i].records++;
+			rows[i].hits += hits;
+			if (action == ZTE_NPU_AUDIT_ACT_SQM_BLOCK)
+				rows[i].blocks += hits;
+			return;
+		}
 	}
-	return h;
-}
-
-static void zaudit_rep_tab_add(struct zaudit_rep_tab *t, const char *key,
-			       uint32_t hits, uint8_t action)
-{
-	struct zaudit_rep_row *r;
-	char kbuf[sizeof(((struct zaudit_rep_row *)0)->key)];
-	uint32_t idx;
-
-	if (!t->rows || t->cap == 0U) {
-		t->dropped = true;
+	if (*count >= ZAUDIT_REPORT_ROWS) {
+		if (dropped)
+			*dropped = true;
 		return;
 	}
-	snprintf(kbuf, sizeof(kbuf), "%.*s", (int)(sizeof(kbuf) - 1U), key);
-	if (!t->slots) {
-		/* Bounded fallback used only if the transient aggregation table OOMs. */
-		for (idx = 0U; idx < t->count; idx++) {
-			if (strcmp(t->rows[idx].key, kbuf) != 0)
-				continue;
-			t->rows[idx].records++;
-			t->rows[idx].hits += hits;
-			if (action == ZTE_NPU_AUDIT_ACT_SQM_BLOCK)
-				t->rows[idx].blocks += hits;
-			return;
-		}
-		if (t->count >= t->cap) {
-			t->dropped = true;
-			return;
-		}
-	} else {
-		uint32_t slot = zaudit_rep_hash(kbuf) & t->mask;
+	{
+		struct zaudit_rep_row *r = &rows[(*count)++];
 
-		while (t->slots[slot]) {
-			idx = t->slots[slot] - 1U;
-			if (!strcmp(t->rows[idx].key, kbuf)) {
-				t->rows[idx].records++;
-				t->rows[idx].hits += hits;
-				if (action == ZTE_NPU_AUDIT_ACT_SQM_BLOCK)
-					t->rows[idx].blocks += hits;
-				return;
-			}
-			slot = (slot + 1U) & t->mask;
-		}
-		if (t->count >= t->cap) {
-			t->dropped = true;
-			return;
-		}
-		idx = t->count++;
-		t->slots[slot] = idx + 1U;
+		memset(r, 0, sizeof(*r));
+		snprintf(r->key, sizeof(r->key), "%.*s",
+			 (int)(sizeof(r->key) - 1U), key);
+		r->records = 1;
+		r->hits = hits;
+		r->blocks = (action == ZTE_NPU_AUDIT_ACT_SQM_BLOCK) ? hits : 0U;
 	}
-	if (!t->slots)
-		idx = t->count++;
-	r = &t->rows[idx];
-	memset(r, 0, sizeof(*r));
-	memcpy(r->key, kbuf, sizeof(r->key));
-	r->records = 1;
-	r->hits = hits;
-	r->blocks = (action == ZTE_NPU_AUDIT_ACT_SQM_BLOCK) ? hits : 0U;
 }
 
 static int zaudit_cmp_rep_row(const void *a, const void *b)
@@ -4424,16 +4293,14 @@ static int zaudit_ubus_report(struct ubus_context *ctx,
 	struct blob_attr *tb[__REPORT_MAX];
 	static struct zaudit_rep_row rows[ZAUDIT_REPORT_ROWS];
 	static char csv[ZAUDIT_EXPORT_BUF_BYTES];
-	struct zaudit_rep_tab tab;
-	struct zaudit_rep_row *out_rows = rows;
 	uint32_t window = 3600U, row_count = 0, limit = ZAUDIT_REPORT_ROWS;
-	uint32_t scanned = 0, agg_cap, slot_cap = 16U;
+	uint32_t scanned = 0;
 	uint8_t dim = 0U;
 	uint64_t now = (uint64_t)time(NULL), since, total_hits = 0;
 	size_t off = 0;
 	char cell[320], idbuf[64];
 	uint32_t crc;
-	bool truncated = false;
+	bool agg_dropped = false, truncated = false;
 
 	(void)obj;
 	(void)method;
@@ -4462,26 +4329,6 @@ static int zaudit_ubus_report(struct ubus_context *ctx,
 	}
 	since = window ? (now >= window ? now - window : 0U) : 0U;
 	memset(rows, 0, sizeof(rows));
-	memset(&tab, 0, sizeof(tab));
-	agg_cap = g_hist_count ? g_hist_count : 1U;
-	while (slot_cap < agg_cap * 2U)
-		slot_cap <<= 1U;
-	tab.rows = calloc(agg_cap, sizeof(*tab.rows));
-	tab.slots = calloc(slot_cap, sizeof(*tab.slots));
-	if (tab.rows && tab.slots) {
-		tab.cap = agg_cap;
-		tab.mask = slot_cap - 1U;
-	} else {
-		/*
-		 * Graceful bounded fallback on allocation failure: retain the
-		 * legacy first-48 behavior instead of failing the report RPC.
-		 */
-		free(tab.rows);
-		free(tab.slots);
-		memset(&tab, 0, sizeof(tab));
-		tab.rows = rows;
-		tab.cap = ZAUDIT_REPORT_ROWS;
-	}
 
 	for (uint32_t i = 0; i < g_hist_count; i++) {
 		uint32_t idx = (g_hist_head + ZAUDIT_MAX_HIST_CAP - 1U - i) %
@@ -4532,7 +4379,7 @@ static int zaudit_ubus_report(struct ubus_context *ctx,
 					 zaudit_admission_state(e->mac)));
 			break;
 		case 7: {
-			uint16_t e_min = zaudit_local_minute_cached(e->last_ts);
+			uint16_t e_min = zaudit_local_minute(e->last_ts);
 			bool whitelisted = false;
 
 			for (uint32_t r = 0; r < g_rule_count; r++) {
@@ -4584,12 +4431,11 @@ static int zaudit_ubus_report(struct ubus_context *ctx,
 			break;
 		}
 		total_hits += e->hits;
-		zaudit_rep_tab_add(&tab, key, e->hits, e->action);
+		zaudit_rep_add(rows, &row_count, key, e->hits, e->action,
+			       &agg_dropped);
 	}
-	out_rows = tab.rows;
-	row_count = tab.count;
-	qsort(out_rows, row_count, sizeof(out_rows[0]), zaudit_cmp_rep_row);
-	truncated = tab.dropped;
+	qsort(rows, row_count, sizeof(rows[0]), zaudit_cmp_rep_row);
+	truncated = agg_dropped;
 	if (row_count > limit) {
 		truncated = true;
 		row_count = limit;
@@ -4601,12 +4447,11 @@ static int zaudit_ubus_report(struct ubus_context *ctx,
 	zaudit_append(csv, sizeof(csv), &off,
 		      "dimension,key,records,hits,blocks,device,site,window_sec,generated_ts,report_id\n");
 	for (uint32_t i = 0; i < row_count; i++) {
-		zaudit_csv_cell(cell, sizeof(cell), out_rows[i].key);
+		zaudit_csv_cell(cell, sizeof(cell), rows[i].key);
 		if (!zaudit_append(csv, sizeof(csv), &off,
 				   "%s,%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",",
 				   zaudit_report_dim_name(dim), cell,
-				   out_rows[i].records, out_rows[i].hits,
-				   out_rows[i].blocks))
+				   rows[i].records, rows[i].hits, rows[i].blocks))
 			break;
 		zaudit_csv_cell(cell, sizeof(cell), g_cfg.device_id);
 		zaudit_append(csv, sizeof(csv), &off, "%s,", cell);
@@ -4642,17 +4487,13 @@ static int zaudit_ubus_report(struct ubus_context *ctx,
 		for (uint32_t i = 0; i < row_count; i++) {
 			void *t = blobmsg_open_table(&g_bb, NULL);
 
-			blobmsg_add_string(&g_bb, "key", out_rows[i].key);
-			blobmsg_add_u64(&g_bb, "records", out_rows[i].records);
-			blobmsg_add_u64(&g_bb, "hits", out_rows[i].hits);
-			blobmsg_add_u64(&g_bb, "blocks", out_rows[i].blocks);
+			blobmsg_add_string(&g_bb, "key", rows[i].key);
+			blobmsg_add_u64(&g_bb, "records", rows[i].records);
+			blobmsg_add_u64(&g_bb, "hits", rows[i].hits);
+			blobmsg_add_u64(&g_bb, "blocks", rows[i].blocks);
 			blobmsg_close_table(&g_bb, t);
 		}
 		blobmsg_close_array(&g_bb, arr);
-	}
-	if (tab.rows != rows) {
-		free(tab.rows);
-		free(tab.slots);
 	}
 	return ubus_send_reply(ctx, req, g_bb.head);
 }
@@ -4804,6 +4645,14 @@ int main(int argc, char **argv)
 
 			return zaudit_cli_rpc("export", lim, snc, unt);
 		}
+
+		/* Never start a second daemon */
+		bool help = !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help");
+
+		fprintf(help ? stdout : stderr,
+			"Usage: zte-auditd [--status | --disable | --metrics |"
+			" --export [limit [since [until]]]]\n");
+		return help ? 0 : 2;
 	}
 
 	signal(SIGPIPE, SIG_IGN);

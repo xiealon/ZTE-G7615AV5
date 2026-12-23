@@ -232,12 +232,56 @@ static void test_cfg_and_decide(void)
 	       cfg.loid_mode == FTTR_LOID_ONLY);
 }
 
+/* One slave admitted (0), others refused; which ones retry once it is gone */
+static void test_loid_released(void)
+{
+	static struct fttr_ctx ctx;
+
+	ctx.cfg.loid_mode = FTTR_LOID_ONLY;
+	ctx.cfg.loid_retry_sec = 30U;
+	for (int i = 0; i < 6; i++) {
+		struct fttr_onu *o = &ctx.onus[i];
+
+		o->present = true;
+		o->online = true;
+		o->auth_loid_ok = true;
+		memcpy(o->auth_loid, "LOID123", 7);
+		o->auth_state = i ? FTTR_AUTH_REJECTED : FTTR_AUTH_OK;
+		o->auth_status = i ? 4U : 1U;
+		o->auth_backoff = 480U;
+		o->auth_retry_mono = 1000 + i;
+	}
+	ctx.onus[2].auth_status = 3U;		/* password wrong */
+	ctx.onus[3].online = false;
+	ctx.onus[4].auth_loid[0] = 'X';		/* another LOID */
+
+	/* A refused slave going away frees nothing */
+	fttr_loid_released(&ctx, &ctx.onus[5]);
+	for (int i = 0; i < 6; i++)
+		assert(ctx.onus[i].auth_retry_mono == 1000 + i);
+
+	/* Nor does one whose LOID is not known (still ranging) */
+	ctx.onus[0].auth_loid_ok = false;
+	fttr_loid_released(&ctx, &ctx.onus[0]);
+	assert(ctx.onus[1].auth_retry_mono == 1001);
+	ctx.onus[0].auth_loid_ok = true;
+
+	fttr_loid_released(&ctx, &ctx.onus[0]);
+	for (int i = 0; i < 6; i++) {
+		const bool retry = i == 1 || i == 5;
+
+		assert(ctx.onus[i].auth_retry_mono == (retry ? 0 : 1000 + i));
+		assert(ctx.onus[i].auth_backoff == (retry ? 30U : 480U));
+	}
+}
+
 int main(void)
 {
 	test_parse_get();
 	test_parse_set();
 	test_loid_check();
 	test_cfg_and_decide();
+	test_loid_released();
 	printf("test_loid_auth: all passed\n");
 	return 0;
 }

@@ -19,13 +19,9 @@ const rpc = { declare(o) { return function(...a) {
 const E = (tag, attr, kids) => ({ tag, attr, kids });
 const view = { extend: o => o };
 const ui = { hideModal() {} };
-const uciSec = {};	// section name -> type
-const uci = { load: () => Promise.resolve(), get: (c, s) => uciSec[s] || null,
-	add(c, t, n) { uciSec[n] = t; } };
-L.resolveDefault = (p, d) => Promise.resolve(p).catch(() => d);
-const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll', 'rpc', 'uci', 'ui', 'L', 'E', '_',
+const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll', 'rpc', 'ui', 'L', 'E', '_',
 	src.replace(/return view\.extend\(/, 'globalThis.__x = { callClients, callStatus, callList, callInfo, callRadio, callUpgrade, uplinkRow }; return view.extend('))(
-	view, {}, {}, {}, rpcImpl, uci, uiImpl, L, E, tr || (s => s));
+	view, {}, {}, {}, rpcImpl, uiImpl, L, E, tr || (s => s));
 
 (async () => {
 	const mod = load(rpc, ui);
@@ -68,13 +64,6 @@ const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll'
 	err = null;
 	try { await exp.callClients('m'); } catch (e) { err = e; }
 	check(err && err.message === 'Not found', 'a bare status rejects with the ubus status text');
-
-	/* load() adds the section for a config from before RoomPON, once */
-	await mod.load();
-	check(uciSec.roompon === 'roompon', 'load: missing zmesh.roompon section added');
-	uciSec.roompon = 'kept';
-	await mod.load();
-	check(uciSec.roompon === 'kept', 'load: an existing section is left alone');
 
 	const flat = o => JSON.stringify(o);
 

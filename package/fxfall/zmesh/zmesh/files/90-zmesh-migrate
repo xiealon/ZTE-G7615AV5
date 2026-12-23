@@ -2,91 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # One-time seamless migration from legacy /etc/config/zte_mesh to /etc/config/zmesh
 [ -f /etc/config/zte_mesh ] || exit 0
-dirty=0
-
-uci -q get zmesh.global >/dev/null 2>&1 || {
-	uci set zmesh.global='zmesh'
-	dirty=1
-}
-
-if [ "$(uci -q get zmesh.global._migrated_zte_mesh 2>/dev/null || echo 0)" != "1" ]; then
-	old_ssid="$(uci -q get zte_mesh.global.ssid 2>/dev/null || true)"
-	old_key="$(uci -q get zte_mesh.global.passphrase 2>/dev/null || uci -q get zte_mesh.global.key 2>/dev/null || true)"
-
-	for opt in enabled role arch_mode bridge network blind_plug_wan oem_direct_pair \
-		fttr_cascade wps_gate_1905 fttr_auto_enroll ssid key passphrase encryption \
-		ssid_5g key_5g encryption_5g ssid_5gh key_5gh encryption_5gh \
-		hidden smart_connect essid_suffix mlo_enable beacon_interval \
-		guest_enabled guest_ssid guest_key guest_duration_hours \
-		iot_enabled iot_ssid iot_key wifi5_compat led_enabled \
-		band_steering band_steer roam_11k ieee80211k roam_11v ieee80211v \
-		roam_11r ieee80211r mobility_domain ft_over_ds \
-		roam_rssi_2g roam_rssi_5g roam_rssi_threshold rssi_steer_threshold \
-		roam_hysteresis roam_cooldown roam_auto_steer roam_force \
-		backhaul_mode backhaul_band backhaul_channel mesh_id mesh_key mesh_rssi_threshold \
-		fast_roam_offload woe_offload acl_mode onboard_state controller_id \
-		mesh_token market_sign mesh_v2 fttr_slave user_disabled \
-		tp_al_mac tp_token_ssid tp_token_hist; do
-		val="$(uci -q get "zte_mesh.global.${opt}" 2>/dev/null || true)"
-		[ -n "$val" ] || continue
-		case "$opt" in
-			ssid)
-				# Do not overwrite with factory placeholder SSID when key is empty
-				[ "$old_ssid" = "ZWRT" ] && [ -z "$old_key" ] && continue
-				uci set "zmesh.global.ssid=${val}"
-				;;
-			key)
-				[ -z "$(uci -q get zmesh.global.passphrase 2>/dev/null || true)" ] && \
-					uci set "zmesh.global.passphrase=${val}"
-				;;
-			role)
-				case "$val" in
-					main) val="controller" ;;
-					slave) val="agent" ;;
-				esac
-				uci set "zmesh.global.role=${val}"
-				;;
-			arch_mode)
-				[ "$val" = "zwrt_hybrid" ] && val="zmesh_hybrid"
-				uci set "zmesh.global.arch_mode=${val}"
-				;;
-			ieee80211r)
-				[ -z "$(uci -q get zmesh.global.roam_11r 2>/dev/null || true)" ] && \
-					uci set "zmesh.global.roam_11r=${val}"
-				;;
-			ieee80211k)
-				[ -z "$(uci -q get zmesh.global.roam_11k 2>/dev/null || true)" ] && \
-					uci set "zmesh.global.roam_11k=${val}"
-				;;
-			ieee80211v)
-				[ -z "$(uci -q get zmesh.global.roam_11v 2>/dev/null || true)" ] && \
-					uci set "zmesh.global.roam_11v=${val}"
-				;;
-			band_steer)
-				[ -z "$(uci -q get zmesh.global.band_steering 2>/dev/null || true)" ] && \
-					uci set "zmesh.global.band_steering=${val}"
-				;;
-			rssi_steer_threshold)
-				[ -z "$(uci -q get zmesh.global.roam_rssi_threshold 2>/dev/null || true)" ] && \
-					uci set "zmesh.global.roam_rssi_threshold=${val}"
-				;;
-			woe_offload)
-				[ -z "$(uci -q get zmesh.global.fast_roam_offload 2>/dev/null || true)" ] && \
-					uci set "zmesh.global.fast_roam_offload=${val}"
-				;;
-			*)
-				uci set "zmesh.global.${opt}=${val}"
-				;;
-		esac
-	done
-
-	for mac in $(uci -q get zte_mesh.global.acl_mac 2>/dev/null || true); do
-		uci add_list "zmesh.global.acl_mac=${mac}"
-	done
-
-	uci set zmesh.global._migrated_zte_mesh='1'
-	dirty=1
-else
+if [ "$(uci -q get zmesh.global._migrated_zte_mesh 2>/dev/null || echo 0)" = "1" ]; then
+	# Already migrated: only backfill options added later (TP-Link token
+	# history, the FTTR unbind / slave state)
+	dirty=0
 	for opt in tp_token_ssid tp_token_hist user_disabled fttr_slave; do
 		[ -n "$(uci -q get "zmesh.global.${opt}" 2>/dev/null || true)" ] && continue
 		val="$(uci -q get "zte_mesh.global.${opt}" 2>/dev/null || true)"
@@ -94,7 +13,127 @@ else
 		uci set "zmesh.global.${opt}=${val}"
 		dirty=1
 	done
+	[ "$dirty" -eq 1 ] && uci commit zmesh
+	exit 0
 fi
 
-[ "$dirty" -eq 1 ] && uci commit zmesh
+uci -q get zmesh.global >/dev/null || uci -q set zmesh.global=zmesh
+
+zget() {
+	uci -q get "zte_mesh.global.$1" 2>/dev/null || true
+}
+
+# copy <old option> [new option]
+copy() {
+	local val
+	val="$(zget "$1")"
+	[ -n "$val" ] && uci set "zmesh.global.${2:-$1}=${val}"
+}
+
+# Resolve the legacy roles (auto is handled as controller everywhere):
+#   controller/main        -> controller
+#   master                 -> master: wired controller that manages agents
+#                             and keeps the local Wi-Fi unchanged (zmeshd runs
+#                             it as a controller, sync-local-wifi never takes
+#                             over or imports its Wi-Fi, zmesh-agent yields)
+#   agent/slave            -> agent
+#   auto/empty             -> agent once bound or adopted over fibre,
+#                             controller otherwise
+legacy_role() {
+	case "$(zget role)" in
+	controller|main)
+		echo controller ;;
+	master)
+		echo master ;;
+	agent|slave)
+		echo agent ;;
+	*)
+		if [ "$(zget fttr_slave)" = "1" ] || [ "$(zget onboard_state)" = "bound" ]; then
+			echo agent
+		else
+			echo controller
+		fi ;;
+	esac
+}
+
+for opt in enabled bridge network blind_plug_wan fttr_cascade oem_direct_pair \
+	   wps_gate_1905 hidden smart_connect essid_suffix mlo_enable \
+	   beacon_interval guest_enabled guest_duration_hours wifi5_compat \
+	   led_enabled iot_enabled acl_mode mobility_domain ft_over_ds \
+	   roam_rssi_2g roam_rssi_5g roam_force backhaul_mode backhaul_band \
+	   backhaul_channel fttr_slave tp_al_mac onboard_state controller_id \
+	   mesh_token mesh_key user_disabled auto_adopt_fttr auto_adopt_state \
+	   agent_disabled market_sign tp_token_ssid tp_token_hist \
+	   fttr_auto_enroll roam_11r roam_11k roam_11v band_steering \
+	   roam_rssi_threshold roam_hysteresis roam_cooldown roam_auto_steer \
+	   mesh_id mesh_rssi_threshold fast_roam_offload mesh_v2; do
+	copy "$opt"
+done
+
+# Options renamed in zmesh (the new name wins when both are set)
+copy_old() {
+	[ -n "$(zget "$2")" ] || copy "$1" "$2"
+}
+copy_old ieee80211r roam_11r
+copy_old ieee80211k roam_11k
+copy_old ieee80211v roam_11v
+copy_old band_steer band_steering
+copy_old rssi_steer_threshold roam_rssi_threshold
+copy_old woe_offload fast_roam_offload
+[ "$(zget arch_mode)" = "zwrt_hybrid" ] && uci set zmesh.global.arch_mode='zmesh_hybrid'
+[ -n "$(zget arch_mode)" ] && [ "$(zget arch_mode)" != "zwrt_hybrid" ] && copy arch_mode
+
+uci set "zmesh.global.role=$(legacy_role)"
+# FTTR slave: same state zmesh-agent writes after an adoption
+if [ "$(zget fttr_slave)" = "1" ]; then
+	uci set zmesh.global.enabled='0'
+	uci set zmesh.global.role='agent'
+fi
+
+# Wi-Fi profile. The legacy untouched profile (SSID ZWRT, no key) must not be
+# copied: zmesh would take it as configured and put an open "ZWRT" on the
+# user's APs. Leave the zmesh default instead, so the controller imports the
+# user's own Wi-Fi on its first start.
+old_key="$(zget key)"
+[ -n "$old_key" ] || old_key="$(zget passphrase)"
+old_ssid="$(zget ssid)"
+if [ -n "$old_key" ] || { [ -n "$old_ssid" ] && [ "$old_ssid" != "ZWRT" ]; }; then
+	copy ssid
+	uci set "zmesh.global.passphrase=${old_key}"
+	uci -q delete zmesh.global.key
+	for opt in encryption ssid_5g key_5g encryption_5g ssid_5gh key_5gh encryption_5gh; do
+		copy "$opt"
+	done
+elif [ "$(uci -q get zmesh.global.enabled)" = "1" ] &&
+     [ "$(uci -q get zmesh.global.role)" = "controller" ]; then
+	# Enabled controller without a profile: import the user's Wi-Fi on start
+	uci set zmesh.global.import_local_wifi='1'
+fi
+[ -n "$(zget guest_ssid)" ] && [ "$(zget guest_ssid)" != "ZWRT-Guest" ] && copy guest_ssid
+copy guest_key
+[ -n "$(zget iot_ssid)" ] && [ "$(zget iot_ssid)" != "ZWRT-IoT" ] && copy iot_ssid
+copy iot_key
+if [ -n "$(zget acl_mac)" ]; then
+	uci -q delete zmesh.global.acl_mac
+	for mac in $(zget acl_mac); do
+		uci add_list "zmesh.global.acl_mac=${mac}"
+	done
+fi
+
+uci set zmesh.global._migrated_zte_mesh='1'
+uci commit zmesh
+
+# Wireless left by zte-meshd (same zmesh_orig_* markers as sync-local-wifi).
+# Controller or Mesh off: put the user's values back; zmeshd takes them over
+# again on start. Agent / FTTR slave: the mesh SSID/key of the managed
+# sections move onto the user's suspended APs (their own values saved for a
+# later restore), so the first boot never brings up the open firmware default.
+if [ -x /usr/libexec/zmesh/sync-local-wifi ]; then
+	if [ "$(uci -q get zmesh.global.role)" = "agent" ] ||
+	   [ "$(uci -q get zmesh.global.fttr_slave)" = "1" ]; then
+		/usr/libexec/zmesh/sync-local-wifi --legacy-cleanup --no-reload
+	else
+		/usr/libexec/zmesh/sync-local-wifi --restore --no-reload
+	fi
+fi >/dev/null 2>&1
 exit 0

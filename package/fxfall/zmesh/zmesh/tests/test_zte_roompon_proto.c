@@ -62,7 +62,7 @@ static void t_stock_zlib_frame(void)
 	 */
 	static const char js[] =
 		"{\"rpcMethod\":\"Post\",\"parameter\":{\"CmdType\":"
-		"\"ROOMPON_SLAVE_REPORT_CAP\",\"MAC\":\"00:11:22:12:34:56\","
+		"\"ROOMPON_SLAVE_REPORT_CAP\",\"MAC\":\"a0:55:2e:12:34:56\","
 		"\"SlaveApiCapInStr\":[\"ID_FTTR_WANLEDSTATUS_MASTER_TO_SLAVE\","
 		"\"ID_FTTR_MF_CMDREQ_M_TO_S\",\"ID_FTTR_MF_CMDRESP_S_TO_M\"],"
 		"\"BinaryCmptlist\":[\"ID_FTTR_REPORT_SLAVE_BR0_ADDRESS\","
@@ -381,6 +381,10 @@ static void t_mf_check(void)
 	OK("SET_FU_RADIO_INFO", "RadioType", "ALL", "Enable", "1");
 	BAD("SET_FU_RADIO_INFO", "RadioType", "ALL", "Channel", "6");
 	BAD("SET_FU_RADIO_INFO", "Enable", "1");
+	OK("SET_FU_RADIO_INFO", "RadioType", "5G", "Standard", "11be", "FrequencyWidth", "160M");
+	OK("SET_FU_RADIO_INFO", "RadioType", "2.4G", "Standard", "11be", "FrequencyWidth", "40M");
+	BAD("SET_FU_RADIO_INFO", "RadioType", "2.4G", "FrequencyWidth", "80M");
+	BAD("SET_FU_RADIO_INFO", "RadioType", "2.4G", "FrequencyWidth", "160M");
 	OK("SET_FU_WIFI_TIMER", "StartTime", "8:00", "EndTime", "24:00", "Enable", "1",
 	   "ControlCycle", "Day");
 	BAD("SET_FU_WIFI_TIMER", "StartTime", "25:00", "EndTime", "8:00", "Enable", "1");

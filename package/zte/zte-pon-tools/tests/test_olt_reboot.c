@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Host test of the OMCI Reboot handling. Built by run_tests.sh.
+ * Host test of the OMCI Reboot handling (needs the linux/zte_pon.h of the
+ * target kernel in the include path):
+ *   cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror test_olt_reboot.c \
+ *      ../src/uci_cfg.c ../src/omci_mib.c ../src/omci_flow.c -lm
  */
 #include <assert.h>
 #include <stdarg.h>

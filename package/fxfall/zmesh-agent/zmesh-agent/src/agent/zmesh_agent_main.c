@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t g_stop = 0;
+static volatile sig_atomic_t g_fttr_kick = 0;
 
 /* Off-stack .bss buffers keep every stack frame strictly < 900 B */
 static uint8_t g_rx_cmdu[1536];
@@ -54,6 +55,13 @@ static void on_sig(int sig)
 {
 	(void)sig;
 	g_stop = 1;
+}
+
+/* SIGUSR1 from the zte-pon hotplug hook: evaluate FTTR adoption now */
+static void on_kick(int sig)
+{
+	(void)sig;
+	g_fttr_kick = 1;
 }
 
 static uint8_t parse_akm_arg(const char *s)
@@ -479,6 +487,10 @@ static int run_daemon_loop(struct zmesh_agent_ctx *ag,
 		zmesh_agent_tick(ag, now_ms);
 
 		if (fc->enabled) {
+			if (g_fttr_kick) {
+				g_fttr_kick = 0;
+				fc->last_eval_ms = 0ULL;
+			}
 			zmesh_fttr_adopt_tick(fc, ag, now_ms, &need_reopen_l2);
 			if (fc->state == ZMESH_FTTR_ST_YIELDED) {
 				if (net->l2_active || net->udp_active)
@@ -595,6 +607,9 @@ int main(int argc, char **argv)
 	bool fttr_probe_once      = false;
 	bool fttr_unbind          = false;
 	int i, rc = 0;
+
+	/* Before anything else: a stray SIGUSR1 must never kill any instance */
+	signal(SIGUSR1, on_kick);
 
 	ag = calloc(1U, sizeof(*ag));
 	if (!ag)
@@ -954,7 +969,7 @@ int main(int argc, char **argv)
 		(void)zmesh_json_escape(eq_esc, sizeof(eq_esc), l1.olt_equipment_id);
 		printf("{\"yielded\":%s,\"yield_reason\":\"%s\",\"pon_bridged\":%s,"
 		       "\"fttr_cascade\":%s,"
-		       "\"l1_ok\":%s,\"pond\":%s,\"auth_ok\":%s,"
+		       "\"l1_ok\":%s,\"pond\":%s,\"auth_ok\":%s,\"auth_status\":%d,"
 		       "\"olt_vendor\":\"%s\",\"olt_eq\":\"%s\","
 		       "\"service_ready\":%s,\"pon_carrier\":%s,"
 		       "\"l2_ok\":%s,\"l2_reason\":\"%s\","
@@ -964,7 +979,7 @@ int main(int argc, char **argv)
 		       cascade ? "true" : "false",
 		       l1_ok ? "true" : "false",
 		       l1.pond_reachable ? "true" : "false",
-		       l1.auth_ok ? "true" : "false",
+		       l1.auth_ok ? "true" : "false", l1.auth_status,
 		       vend_esc, eq_esc,
 		       l1.service_ready ? "true" : "false",
 		       l1.pon_carrier ? "true" : "false",

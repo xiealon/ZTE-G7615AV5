@@ -77,6 +77,9 @@ struct zmesh_agent_backend_ops {
 				   size_t *count_out);
 	zmesh_err_t (*sync_neighbors)(const struct zmesh_nr_entry_ir *entries,
 				      size_t count, char *log_buf, size_t log_sz);
+
+	/* apply_intent writes intent->per_band[] to the radios of that band */
+	bool per_band_creds;
 };
 
 struct zmesh_agent_ctx {

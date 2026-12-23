@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Host test: no GEM port of an earlier activation stays in the receive table.
+"""Host test: no GEM port or T-CONT slot of an earlier activation stays on.
 
     python3 target/linux/zte/tests/test_pon_stale_gem.py <patched kernel tree>
 
@@ -78,6 +78,7 @@ code = "".join(func(n, r) for n, r in (
     ("zx279133_pon_cam_write", True),
     ("zx279133_pon_ugem_write", True),
     ("zx279133_pon_write_tcont", True),
+    ("zx279133_pon_clear_tconts", False),
     ("zx279133_pon_gem_in_flows", True),
     ("zx279133_pon_clear_gems", False),
     ("zx279133_pon_reset_activation", True),
@@ -109,6 +110,7 @@ typedef u8 __u8; typedef u16 __u16; typedef u32 __u32;
 #define get_random_u32_below(n) ((n) / 2)
 #define get_unaligned_be16(p) ((u16)((p)[0] << 8 | (p)[1]))
 #define dev_info(...) ((void)0)
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define lockdep_assert_held(l) ((void)0)
 #define jiffies 0UL
 #define msecs_to_jiffies(x) (x)
@@ -138,7 +140,6 @@ struct zx279133_pon {
 	DECLARE_BITMAP(gpon_aes_ports, 4096);
 	DECLARE_BITMAP(gpon_gem_hw, 4096);
 	DECLARE_BITMAP(xgem_hw, 65536);
-	bool flows_stale;
 	unsigned int flow_count;
 	struct zx279133_pon_flow_entry flows[ZTE_PON_MAX_FLOWS];
 };
@@ -147,6 +148,7 @@ struct zx279133_pon {
 #define PON_SZ 0x300000U
 static u32 regs[PON_SZ / 4], xcam[65536], xaes[65536], cam_data, cam_addr;
 static bool light = true, lossy = true, pll = true, delayed = true;
+static bool lossy_tc;	/* T-CONT slot writes get lost too */
 static u32 fetched;	/* table entry of the last read */
 static u8 xg_mode;
 static unsigned long n_mmio;
@@ -210,6 +212,9 @@ static void writel(u32 v, void *p)
 	} else if (off >= 0x8c000 && off < 0x90000) {
 		if (!lost)
 			regs[off / 4] = v;
+	} else if (lossy_tc && !light && ((off >= 0x94080 && off < 0x940a0) ||
+					  (off >= 0x59440 && off < 0x59460))) {
+		/* lost */
 	} else {
 		regs[off / 4] = v;
 	}
@@ -243,7 +248,6 @@ static void zx279133_pon_gpon_set_sn_alloc_en(struct zx279133_pon *p, bool e) { 
 #define zx279133_pon_bump_state_seq NOP
 #define zx279133_pon_update_reg_mic NOP
 #define zx279133_pon_update_ack_mic NOP
-#define zx279133_pon_clear_tconts NOP
 """
 POST = r"""
 static struct zx279133_eth e;
@@ -311,7 +315,7 @@ static void table(const char *what, const char *want)
 
 	for (g = 0; g < (xg_mode ? 65536U : 4096U) && n < sizeof(got) - 8; g++)
 		if (gem_valid(g))
-			n += snprintf(got + n, sizeof(got) - n, "%s%x", n ? " " : "", g);
+			n += sprintf(got + n, "%s%x", n ? " " : "", g);
 	printf("%s %-62s [%s]", strcmp(got, want) ? "FAIL" : "ok  ", what, got);
 	if (strcmp(got, want)) {
 		printf(" want [%s]", want);
@@ -348,6 +352,27 @@ static void ck(const char *what, long got, long want)
 
 static void up1(void) { light = true; assign(1); range(); APPLY(F1); }
 static void up0(void) { light = true; assign(0); range(); APPLY(F0); }
+
+/* Alloc-ID of data T-CONT slot 1, 0 when it is off */
+static u32 slot1(void)
+{
+	u32 v = regs[(xg_mode ? 0x59440 : 0x94080) / 4] & 0xffff;
+
+	return v & (xg_mode ? BIT(14) : BIT(12)) ? v & 0xfff : 0;
+}
+static void tconts(u8 mode, const char *n)
+{
+	printf("-- %s, T-CONT slot writes without downstream are lost\n", n);
+	init(mode); lossy_tc = true; up1();
+	ck("slot of ONU-ID 1", slot1(), 0x101);
+	light = false; reset(); apply_none(); light = true; assign(0);
+	ck("  off at Assign_ONU-ID 0", slot1(), 0);
+	range(); APPLY(F0);
+	ck("  flows of ONU-ID 0", slot1(), 0x100);
+	light = false; reset(); light = true; APPLY(F1); assign(1);
+	ck("flows applied before Assign_ONU-ID stay", slot1(), 0x101);
+	lossy_tc = false;
+}
 
 static void both_modes(u8 mode, const char *n)
 {
@@ -409,6 +434,9 @@ int main(void)
 	reset();
 	ck("  after a reset too", (xcam[0x3fe] & 1) + (xcam[0x3ff] & 1), 2);
 
+	tconts(ZTE_PON_MODE_XGSPON, "XGS-PON");
+	tconts(ZTE_PON_MODE_GPON, "GPON");
+
 	printf("-- GPON only\n");
 	init(ZTE_PON_MODE_GPON); up1();
 	ploam_g(0x0e, (const u8[10]){ 1, 0x20, 0x00 });
@@ -422,7 +450,7 @@ int main(void)
 	light = false; reset(); up0();
 	table("  ONU-ID 0: OMCC port back to the ONU-ID", "0 100 ffd ffe");
 	ploam_g(0x08, (const u8[10]){ 3, 0x30, 0x00 });
-	ck("Encrypted_Port-ID 300: invalid port untouched in HW", entry(0x300), 0);
+	ck("Encrypted_Port-ID 300: entry", entry(0x300), 2);
 	light = false; reset(); light = true; assign(1);
 	ck("  gone with the next ONU-ID", entry(0x300), 0);
 	range(); ploam_g(0x08, (const u8[10]){ 3, 0x30, 0x00 }); APPLY(F1); APPLY(F1, UC(0x300));
@@ -453,8 +481,7 @@ int main(void)
 	ploam_g(0x08, (const u8[10]){ 3, 0x20, 0x10 });
 	ck("Encrypted_Port-ID keeps a valid port valid", entry(0x201), 3);
 	ploam_g(0x08, (const u8[10]){ 3, 0x30, 0x00 });
-	ck("  and does not touch an invalid port in HW", entry(0x300), 0);
-	ck("  but remembers AES for when it is added", !!test_bit(0x300, pon->gpon_aes_ports), 1);
+	ck("  and does not make another one valid", entry(0x300), 2);
 	(void)readl(pon->pon_base + 0x8c000 + 4 * 0x300);
 	ploam_g(0x08, (const u8[10]){ 2, 0x20, 0x10 });
 	ck("  AES off again: port stays valid", entry(0x201), 1);

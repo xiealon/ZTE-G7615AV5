@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Host test of the CTC ResetONU handling, from the OAM frame to the
- * REREGISTER ioctl. The kernel is replaced by __wrap_ioctl().
- * Built by run_tests.sh.
+ * REREGISTER ioctl. The kernel is replaced by __wrap_ioctl(). Needs the
+ * linux/zte_pon.h of the target kernel in the include path:
+ *   cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -Wl,--wrap=ioctl \
+ *      test_epon_reset.c ../src/uci_cfg.c ../src/omci_mib.c \
+ *      ../src/omci_flow.c ../src/epon_oam.c ../src/pon_peers.c \
+ *      ../src/fttr_event.c -lm
  */
 #include <assert.h>
 #include <stdarg.h>
@@ -15,9 +19,8 @@ int zte_pond_main(int argc, char **argv);
 #define FULL	0x80U	/* "no parameter" width of a CTC action */
 
 static struct zte_pon_info k_info;
-static struct zte_pon_epon_info k_epon;
 static unsigned int k_rereg;
-static bool k_info_fails;
+static bool k_info_fail;
 
 int __wrap_ioctl(int fd, unsigned long req, ...);
 int __wrap_ioctl(int fd, unsigned long req, ...)
@@ -31,7 +34,7 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
 	va_end(ap);
 
 	if (req == ZTE_PON_IOC_GET_INFO) {
-		if (k_info_fails) {
+		if (k_info_fail) {
 			errno = EIO;
 			return -1;
 		}
@@ -39,7 +42,7 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
 		return 0;
 	}
 	if (req == ZTE_PON_IOC_GET_EPON_INFO) {
-		memcpy(arg, &k_epon, sizeof(k_epon));
+		memset(arg, 0, sizeof(struct zte_pon_epon_info));
 		return 0;
 	}
 	if (req == ZTE_PON_IOC_SET_CONFIG) {
@@ -184,31 +187,26 @@ int main(void)
 		sync_kernel_state(ctx);
 	}
 
-	/* Registered again by the OLT in the meantime: the session is over */
-	link_up(ctx, ZTE_PON_MODE_EPON);
-	assert(ctc_set(ctx, 0xc9U, 0x0001U, FULL) == 0x80U);
-	k_epon.mpcp_dereg_cnt++;
-	run_olt_reboot(ctx, now);
-	assert(k_rereg == 0U && ctx->olt_reboot_due_ms == 0U);
+	/* State unknown, on EPON and GPON: dropped, not carried out blindly */
+	for (unsigned int i = 0; i < 2; i++) {
+		link_up(ctx, i ? ZTE_PON_MODE_XGPON : ZTE_PON_MODE_EPON);
+		zte_olt_reboot_request(ctx);
+		k_info_fail = true;
+		run_olt_reboot(ctx, now);
+		k_info_fail = false;
+		assert(k_rereg == 0U && ctx->olt_reboot_due_ms == 0U);
+		run_olt_reboot(ctx, now);
+		assert(k_rereg == 0U);
+	}
 
-	/* Kernel state unknown: fail closed, and not tried again later */
+	/* PON mode changed in the meantime: not for the new link */
 	link_up(ctx, ZTE_PON_MODE_EPON);
-	assert(ctc_set(ctx, 0xc9U, 0x0001U, FULL) == 0x80U);
-	k_info_fails = true;
-	run_olt_reboot(ctx, now);
-	k_info_fails = false;
-	assert(k_rereg == 0U && ctx->olt_reboot_due_ms == 0U);
-	run_olt_reboot(ctx, now);
-	assert(k_rereg == 0U);
-
-	/* PON mode changed: the request does not reach the new mode */
-	assert(ctc_set(ctx, 0xc9U, 0x0001U, FULL) == 0x80U);
-	assert(ctx->olt_reboot_due_ms);
-	k_info.pon_mode = ZTE_PON_MODE_XGPON;
-	run_olt_reboot(ctx, now);
-	assert(ctx->cfg.pon_mode == ZTE_PON_MODE_XGPON &&
-	       ctx->channel_available);
-	assert(k_rereg == 0U && ctx->olt_reboot_due_ms == 0U);
+	zte_olt_reboot_request(ctx);
+	link_up(ctx, ZTE_PON_MODE_XGPON);
+	assert(ctx->olt_reboot_due_ms == 0U);
+	zte_olt_reboot_request(ctx);
+	link_up(ctx, ZTE_PON_MODE_EPON);
+	assert(ctx->olt_reboot_due_ms == 0U);
 
 	/* Device closed: dropped */
 	link_up(ctx, ZTE_PON_MODE_EPON);

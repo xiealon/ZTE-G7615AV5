@@ -175,7 +175,7 @@ int rp_mac_parse(const char *s, uint8_t mac[6]);
 void rp_mac_fmt12(const uint8_t mac[6], char out[13]);
 void rp_mac_fmt17(const uint8_t mac[6], char out[18]);
 
-/* Hex string <-> bytes for raw pushes from UCI and the push op. */
+/* Hex string <-> bytes for raw pushes from UCI/ubus. */
 uint8_t *rp_hex_decode(const char *hex, size_t *outlen);
 
 /* Stock firmware image check for SET_SFU_UPGRADE (own design guard). */
@@ -230,8 +230,8 @@ int rp_zscp_check_radio_set(const char *const *kv, size_t nkv, const char **err)
 const char *rp_radio_type_norm(const char *v);
 
 /*
- * Check MF fields before sending (as the G1615 mf_mqtt handlers do): kv
- * holds string pairs, keys in canonical spelling.
+ * Check MF fields before sending (G1615 mf_mqtt handlers, see
+ * mf-param-audit): kv holds string pairs, keys in canonical spelling.
  * ssid_max is the highest SSIDIndex (4 * WLAN count, 8 on the G1615).
  * GET commands pass unless a RadioType is malformed. Returns 0 or -1 with
  * *err set to a static message.

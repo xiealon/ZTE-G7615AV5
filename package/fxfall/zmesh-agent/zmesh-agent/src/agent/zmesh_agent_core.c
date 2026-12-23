@@ -520,13 +520,70 @@ uint32_t zmesh_agent_local_ext_caps(const struct zmesh_agent_ctx *ag)
 			ZMESH_EXT_CAP_MULTI_SSID_VLAN |
 			ZMESH_EXT_CAP_UDP_FALLBACK;
 
-	(void)ag;
 #ifndef ZMESH_NO_WSC
-	/* Each WSC TLV of an M2 is applied to the radios of its RF Bands */
-	caps |= ZMESH_EXT_CAP_WSC_M1M2 | ZMESH_EXT_CAP_WSC_PER_BAND;
+	const struct zmesh_agent_backend_ops *ops =
+		zmesh_agent_find_backend(ag, ag->active_backend);
+
+	caps |= ZMESH_EXT_CAP_WSC_M1M2;
+	/* One WSC TLV per band only helps if the backend writes them per radio */
+	if (ops && ops->per_band_creds)
+		caps |= ZMESH_EXT_CAP_WSC_PER_BAND;
+#else
+	(void)ag;
 #endif
 	return caps;
 }
+
+#ifndef ZMESH_NO_WSC
+#define ZMESH_AGENT_M2_MAX_TLVS 3U
+
+/*
+ * One intent from the WSC TLVs of one M2 (one per band, RF Bands in
+ * band_mask): the 2.4G / all-band TLV gives the base values, the others
+ * their band's per_band entry. Applied as a single change: one commit,
+ * one Wi-Fi reload, one 2PC transaction.
+ */
+static void fold_m2_intents(struct zmesh_intent_ir *out,
+			    const struct zmesh_intent_ir *in, size_t n)
+{
+	size_t k, base = 0U;
+	unsigned int idx;
+	uint8_t all = 0U;
+	bool any_all = false;
+
+	for (k = 0U; k < n; ++k) {
+		if (in[k].band_mask == 0U || (in[k].band_mask & ZMESH_RF_2G) != 0U) {
+			base = k;
+			break;
+		}
+	}
+	*out = in[base];
+	out->per_band_mask = 0U;
+	memset(out->per_band, 0, sizeof(out->per_band));
+	for (k = 0U; k < n; ++k) {
+		uint8_t b = in[k].band_mask;
+
+		if (b == 0U)
+			any_all = true;
+		all |= b;
+		if (k == base)
+			continue;
+		for (idx = 1U; idx <= 2U; ++idx) {
+			uint8_t bit = (uint8_t)(1U << idx);
+			struct zmesh_band_cred *c = &out->per_band[idx];
+
+			if ((b & bit) == 0U)
+				continue;
+			(void)snprintf(c->ssid, sizeof(c->ssid), "%s", in[k].ssid);
+			(void)snprintf(c->passphrase, sizeof(c->passphrase), "%s",
+				       in[k].passphrase);
+			c->akm_mask = in[k].akm_mask;
+			out->per_band_mask |= bit;
+		}
+	}
+	out->band_mask = any_all ? 0U : all;
+}
+#endif
 
 static void fill_local_ext_caps(const struct zmesh_agent_ctx *ag,
 				struct zmesh_ext_caps_msg *out)
@@ -630,8 +687,20 @@ static void record_applied_intent(struct zmesh_agent_ctx *ag,
 	}
 	for (b = 0U; b < 3U; ++b) {
 		if ((intent->band_mask & (uint8_t)(1U << b)) != 0U) {
-			ag->band_intents[b] = *intent;
-			ag->band_intents[b].band_mask = (uint8_t)(1U << b);
+			struct zmesh_intent_ir *bi = &ag->band_intents[b];
+
+			*bi = *intent;
+			if ((intent->per_band_mask & (uint8_t)(1U << b)) != 0U) {
+				const struct zmesh_band_cred *c = &intent->per_band[b];
+
+				(void)snprintf(bi->ssid, sizeof(bi->ssid), "%s", c->ssid);
+				(void)snprintf(bi->passphrase, sizeof(bi->passphrase), "%s",
+					       c->passphrase);
+				bi->akm_mask = c->akm_mask;
+			}
+			bi->per_band_mask = 0U;
+			memset(bi->per_band, 0, sizeof(bi->per_band));
+			bi->band_mask = (uint8_t)(1U << b);
 			ag->band_intent_valid[b] = true;
 		}
 	}
@@ -824,7 +893,10 @@ static zmesh_err_t handle_ext_vendor_cmd(struct zmesh_agent_ctx *ag,
 			for (b = 0U; b < 3U; ++b) {
 				if (!ag->band_intent_valid[b])
 					continue;
-				has_per_band = true;
+				/* The last intent holds the names of this band too: one apply for all */
+				if (ag->current_intent.band_mask != 0U &&
+				    (ag->current_intent.band_mask & (uint8_t)(1U << b)) == 0U)
+					has_per_band = true;
 				if (ag->band_intents[b].roam_11r != ftc.enable ||
 				    ag->band_intents[b].mdid != ftc.mdid)
 					changed = true;
@@ -1084,26 +1156,45 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 
 #ifndef ZMESH_NO_WSC
 	if (hdr.msg_type == ZMESH_CMDU_AP_AUTOCFG_WSC) {
+		static struct zmesh_intent_ir m2_in[ZMESH_AGENT_M2_MAX_TLVS];
+		const struct zmesh_agent_backend_ops *ops = active_ops(ag);
 		struct zmesh_intent_ir intent;
 		char log_buf[128];
 		size_t ti, applied = 0U, found = 0U;
 		zmesh_err_t last_err = ZMESH_ERR_PARSE;
 		bool was_due = ag->config_due, retry = false;
 
+		/* All fronthaul TLVs first (one per band), then apply */
 		for (ti = 0U; ti < tlvs->count; ++ti) {
 			if (tlvs->items[ti].type != ZMESH_TLV_WSC)
 				continue;
 			found++;
+			if (applied >= ZMESH_AGENT_M2_MAX_TLVS)
+				continue;
 			rc = zmesh_wsc_parse_m2_tlv(&ag->wsc,
 						    tlvs->items[ti].val,
 						    tlvs->items[ti].len,
-						    &intent);
+						    &m2_in[applied]);
 			if (rc == ZMESH_ERR_UNSUPPORTED)
 				continue; /* Skip Multi-AP teardown / backhaul-only BSS */
 			if (rc != ZMESH_OK) {
 				last_err = rc;
 				continue;
 			}
+			applied++;
+		}
+		if (found == 0U)
+			return ZMESH_ERR_PARSE;
+		if (applied == 0U)
+			return last_err;
+		/* One change for all bands if the backend can, else one per band */
+		if (applied > 1U && ops && ops->per_band_creds) {
+			fold_m2_intents(&intent, m2_in, applied);
+			m2_in[0] = intent;
+			applied = 1U;
+		}
+		for (ti = 0U; ti < applied; ++ti) {
+			intent = m2_in[ti];
 			if (ag->configured) {
 				/* WSC M2 carries no 11r attribute; preserve known FT policy until 0x0B sync */
 				intent.roam_11r = ag->current_intent.roam_11r;
@@ -1130,7 +1221,6 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 				    rc != ZMESH_ERR_UNSUPPORTED)
 					retry = true;
 			}
-			applied++;
 		}
 		/* One band done does not make up for another one that failed */
 		if (retry) {
@@ -1138,10 +1228,8 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 				ag->config_due_ms = now_ms;
 			ag->config_due = true;
 		}
-		if (found == 0U)
-			return ZMESH_ERR_PARSE;
-		if (applied == 0U)
-			return last_err;
+		zmesh_wipe_secret(m2_in, sizeof(m2_in));
+		zmesh_wipe_secret(&intent, sizeof(intent));
 		zmesh_wsc_session_clear(&ag->wsc);
 		return ZMESH_OK;
 	}

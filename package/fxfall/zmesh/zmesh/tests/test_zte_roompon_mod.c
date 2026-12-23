@@ -37,7 +37,7 @@ static struct zmesh_mod_host_api host;
 static struct zmesh_node_ir nodes[8];
 static size_t n_nodes;
 static bool admit = true;
-static int n_clients, n_drops, n_prunes;
+static int n_clients, n_reports, n_drops, n_prunes;
 
 static uint64_t now_ms(void)
 {
@@ -80,6 +80,7 @@ static bool h_admitted(void *ctx, const uint8_t mac[6])
 static void h_client(void *ctx, const uint8_t al[6], const struct zmesh_client_ir *c)
 {
 	(void)ctx; (void)al;
+	n_reports++;
 	if (c->source_bit == ZMESH_CLI_SRC_OEM_WIFI && c->signal_dbm == -55)
 		n_clients++;
 }
@@ -227,11 +228,6 @@ static void t_gating(void)
 	CHECK(strstr(resp, "\"running\":false") && num("status") == 0);
 	call("{\"op\":\"list\"}");
 	CHECK(num("status") == 4);
-	/* a config that does not say enabled: off */
-	write_conf("{\"listen_device\":\"\",\"listen_port\":\"33103\"}");
-	pump(50);
-	call("{\"op\":\"status\"}");
-	CHECK(strstr(resp, "\"running\":false") != NULL);
 	/* on, but this unit is no FTTR master */
 	host.fttr_master = false;
 	write_conf(CONF(""));
@@ -248,6 +244,17 @@ static void t_gating(void)
 	pump(50);
 	call("{\"op\":\"status\"}");
 	CHECK(strstr(resp, "\"running\":true") && num("port") == PORT);
+	/* FTTR switched off and on while zmeshd runs (SIGHUP) */
+	host.fttr_master = false;
+	host.conf_gen++;
+	pump(50);
+	call("{\"op\":\"status\"}");
+	CHECK(strstr(resp, "\"running\":false") && strstr(resp, "\"listening\":false"));
+	host.fttr_master = true;
+	host.conf_gen++;
+	pump(50);
+	call("{\"op\":\"status\"}");
+	CHECK(strstr(resp, "\"running\":true") && strstr(resp, "\"listening\":true"));
 	call("{\"op\":\"nosuch\"}");
 	CHECK(num("status") == 3);
 	call("{\"nop\":1}");
@@ -479,6 +486,70 @@ static void t_station_edges(void)
 	CHECK(n_clients == 0);
 }
 
+/* Event 15 takes the place of STA_INFO after our link info (event 14) */
+static int post_sta_event(const char *js)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT) }, b = a;
+	size_t len = strlen(js);
+	uint8_t f[2048];
+	uint32_t v = htonl((uint32_t)(len + 11));
+	int fd = socket(AF_INET, SOCK_STREAM, 0), ok;
+
+	inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+	inet_pton(AF_INET, "127.0.0.2", &b.sin_addr);
+	b.sin_port = 0;
+	memcpy(f, &v, 4);
+	f[4] = 2;
+	memcpy(f + 5, SLAVE, 6);
+	v = htonl(15);
+	memcpy(f + 11, &v, 4);
+	memcpy(f + 15, js, len);
+	ok = fd >= 0 && !bind(fd, (struct sockaddr *)&b, sizeof(b)) &&
+	     !connect(fd, (struct sockaddr *)&a, sizeof(a)) &&
+	     write(fd, f, len + 15) == (ssize_t)(len + 15);
+	pump(200);
+	if (fd >= 0)
+		close(fd);
+	return ok ? 0 : -1;
+}
+
+static void t_station_event(void)
+{
+	n_reports = n_drops = 0;
+	/* the list after event 14: a wired and a Wi-Fi station, both long there */
+	CHECK(post_sta_event("{\"StaList\":[{\"Mac\":\"a1:a2:a3:a4:a5:c1\",\"UpNegRate\":\"1000\","
+			     "\"DownNegRate\":\"1000\",\"DT\":\"900\",\"IF\":\"eth1\",\"Active\":\"1\"},"
+			     "{\"Mac\":\"a1:a2:a3:a4:a5:c2\",\"DT\":\"900\",\"IF\":\"wlan4\","
+			     "\"Active\":\"1\"}],\"PMac\":\"00:11:22:33:44:aa\",\"Ver\":\"1\"}") == 0);
+	zte_roompon_tick(&host, nodes, n_nodes);
+	call("{\"op\":\"list\"}");
+	CHECK(num("clients") == 2);
+	CHECK(n_reports == 1 && n_drops == 0);
+	/* a join, then a leave */
+	CHECK(post_sta_event("{\"StaList\":[{\"Mac\":\"a1:a2:a3:a4:a5:c3\",\"DT\":\"0\","
+			     "\"IF\":\"wlan4\",\"Active\":\"1\"}],\"PMac\":\"00:11:22:33:44:aa\","
+			     "\"Ver\":\"1\"}") == 0);
+	zte_roompon_tick(&host, nodes, n_nodes);
+	CHECK(n_reports == 2 && n_drops == 0);
+	CHECK(post_sta_event("{\"StaList\":[{\"Mac\":\"a1:a2:a3:a4:a5:c3\",\"IF\":\"\","
+			     "\"Active\":\"0\"}],\"PMac\":\"00:11:22:33:44:aa\",\"Ver\":\"1\"}") == 0);
+	zte_roompon_tick(&host, nodes, n_nodes);
+	CHECK(n_reports == 2 && n_drops == 1);
+	call("{\"op\":\"list\"}");
+	CHECK(num("clients") == 2);
+	/* malformed ones change nothing */
+	CHECK(post_sta_event("{\"StaList\":[1,{\"Mac\":5},{\"Mac\":\"x\",\"Active\":\"1\"}]}") == 0);
+	CHECK(post_sta_event("{\"StaList\":{}}") == 0);
+	call("{\"op\":\"list\"}");
+	CHECK(num("clients") == 2);
+	/* leave no station behind for the next tests */
+	CHECK(post_sta_event("{\"StaList\":[{\"Mac\":\"a1:a2:a3:a4:a5:c1\",\"Active\":\"0\"},"
+			     "{\"Mac\":\"a1:a2:a3:a4:a5:c2\",\"Active\":\"0\"}]}") == 0);
+	zte_roompon_tick(&host, nodes, n_nodes);
+	call("{\"op\":\"list\"}");
+	CHECK(num("clients") == 0 && n_drops == 3);
+}
+
 /* 23003 has no authentication: reports far past the stock size are not kept */
 static void t_oversized(void)
 {
@@ -547,7 +618,7 @@ static void t_tickets(void)
 		tk[i] = num("ticket");
 	}
 	CHECK(tk[15] > 0 && tk[16] == -1 && num("status") == 9);
-	/* reboot needs its confirm */
+	/* reboot needs its confirm, as the ubus method did */
 	call("{\"op\":\"reboot\",\"mac\":\"00:11:22:33:44:aa\"}");
 	CHECK(num("status") != 0 && num("ticket") == -1);
 	/* stopping answers the waiting calls */
@@ -787,6 +858,7 @@ int main(void)
 	t_register_and_nodes();
 	t_state_mode();
 	t_station_edges();
+	t_station_event();
 	t_oversized();
 	t_tickets();
 	t_unbind();

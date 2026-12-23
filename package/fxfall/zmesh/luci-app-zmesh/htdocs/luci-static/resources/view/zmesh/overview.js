@@ -415,10 +415,9 @@ return view.extend({
 				])
 			]));
 
-		var isOemStock = api.isOemStockProto(node.proto);
 		var isTpStockRe = (node.role === 'agent' && node.proto === 'tplink-easymesh');
 		var isRemovable = (node.role === 'agent');
-		var nodeUrl = (node.role === 'agent' && !isTpStockRe) ? api.formatHostUrl(node.ip, isOemStock ? '/' : '/cgi-bin/luci/') : '';
+		var nodeUrl = (node.role === 'agent' && !isTpStockRe) ? api.formatHostUrl(node.ip, api.nodeWebPath(node)) : '';
 		var delBtn = isRemovable ? E('button', {
 			'type': 'button',
 			'class': 'btn cbi-button-negative zmesh-btn zmesh-btn-danger',
@@ -726,14 +725,23 @@ return view.extend({
 		var d = data || {};
 		var caps = d.wpad_caps || {};
 		var isEnabled = !!d.enabled;
-		var isFttrSlave = !!d.fttr_slave;
-		var isFttrDisabled = !!d.fttr_user_disabled;
 		var isAgent = (isEnabled && d.role === 'agent');
 		var isUncfg = false;
 		var pairRem = isEnabled ? Number(d.pair_remaining || 0) : 0;
 		self.pairRemainLocal = pairRem;
 
-		function unbindClick() {
+		var ctrlUrl = isAgent ? api.formatControllerUrl(d.controller_ip) : '';
+		var nodes = Array.isArray(d.nodes) ? d.nodes : [];
+		var neighbors = Array.isArray(d.discovered_neighbors) ? d.discovered_neighbors : [];
+		var rogueAlerts = Array.isArray(d.rogue_dhcp_alerts) ? d.rogue_dhcp_alerts : [];
+		var hasAnyLedCap = nodes.some(function(n) {
+			return n.online !== false && n.capabilities && n.capabilities.led;
+		});
+		var csum = d.client_summary || {};
+		var sum5gMlo = Number(csum.wifi_5g || 0) + Number(csum.wifi_mlo || 0);
+		var sum2g = Number(csum.wifi_2g || 0);
+		var sumWired = Number(csum.wired || 0);
+		var unbindClick = function() {
 			api.confirmModal(
 				_('Unbind & Restore Standalone Router'),
 				_('Confirm unbinding from the current Mesh cluster and restoring the standalone 192.168.1.1 router and DHCP configuration?'),
@@ -753,52 +761,95 @@ return view.extend({
 					});
 				}
 			);
-		}
+		};
 
-		function rejoinClick() {
-			self.busy = true;
-			api.rejoin().then(function(r) {
-				self.busy = false;
-				if (r && r.ok === false) {
-					ui.addTimeLimitedNotification(null, E('p', {}, [ String(r.error || '') ]), 4000, 'danger');
-					return;
+		/* Seen but refused by the join gate; the names come from the nodes */
+		var waiting = nodes.filter(function(n) { return n.need_admit; });
+		var admitBanner = function(n) {
+			var disp = String(n.alias || n.hostname || n.node_id);
+			if (n.node_id && disp.toLowerCase() !== n.node_id)
+				disp += ' (' + n.node_id + ')';
+			return E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+				E('span', {}, [ _('Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings.').format(disp) ]),
+				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'zmesh-btn zmesh-btn-primary',
+						'disabled': L.hasViewPermission() ? null : 'disabled',
+						'click': function() {
+							api.confirmModal(
+								_('Allow to Join'),
+								_('Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours.').format(disp),
+								_('Allow to Join'),
+								function() {
+									return api.meshAction({ cmd: 'admit_node', node_id: n.node_id }).then(function(r) {
+										if (r && r.ok === false)
+											return r;
+										ui.addTimeLimitedNotification(null, E('p', {}, _('Node allowed; it fetches the Wi-Fi settings within seconds')), 4000, 'notice');
+										self.refresh(container);
+										return r;
+									});
+								}
+							);
+						}
+					}, _('Allow to Join'))
+				])
+			]);
+		};
+
+		var rejoinClick = function() {
+			api.confirmModal(
+				_('Resume Automatic Join'),
+				_('Allow the FTTR master to adopt this device again over fibre? Once adopted it becomes a bridged slave and its standalone router settings (192.168.1.1, DHCP) are replaced.'),
+				_('Confirm Resume'),
+				function() {
+					self.busy = true;
+					return api.rejoin().then(function(r) {
+						self.busy = false;
+						if (r && r.ok === false)
+							return r;
+						ui.addTimeLimitedNotification(null, E('p', {}, _('Automatic join resumed; the device is adopted once the FTTR master is reachable over fibre and OLT authentication has passed.')), 4500, 'notice');
+						self.refresh(container);
+						return r;
+					}).catch(function(err) {
+						self.busy = false;
+						throw err;
+					});
 				}
-				ui.addTimeLimitedNotification(null, E('p', {}, _('FTTR automatic adoption re-enabled; zmesh-agent will re-probe the upstream OLT')), 4000, 'notice');
-				self.refresh(container);
-			}).catch(function() {
-				self.busy = false;
-			});
-		}
-
-		var ctrlUrl = isAgent ? api.formatControllerUrl(d.controller_ip) : '';
-		var nodes = Array.isArray(d.nodes) ? d.nodes : [];
-		var neighbors = Array.isArray(d.discovered_neighbors) ? d.discovered_neighbors : [];
-		var rogueAlerts = Array.isArray(d.rogue_dhcp_alerts) ? d.rogue_dhcp_alerts : [];
-		var hasAnyLedCap = nodes.some(function(n) {
-			return n.online !== false && n.capabilities && n.capabilities.led;
-		});
-		var csum = d.client_summary || {};
-		var sum5gMlo = Number(csum.wifi_5g || 0) + Number(csum.wifi_mlo || 0);
-		var sum2g = Number(csum.wifi_2g || 0);
-		var sumWired = Number(csum.wired || 0);
+			);
+		};
 
 		return E('div', { 'class': 'zmesh-root' }, [
-			isFttrSlave ? E('div', { 'class': 'zmesh-banner' }, [
-				E('span', {}, _('This device is adopted as an FTTR Sub-ONT Mesh Agent (zmeshd controller stopped to yield to the upstream Master OLT). Click the button on the right to unbind and restore standalone router mode.')),
-				E('button', { 'type': 'button', 'class': 'zmesh-btn zmesh-btn-danger', 'click': unbindClick }, _('Unbind & Restore Standalone Router'))
+			(d.fttr_unbound && !d.fttr_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+				E('span', {}, _('Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role.')),
+				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'zmesh-btn zmesh-btn-primary',
+						'click': rejoinClick
+					}, _('Resume Automatic Join'))
+				])
 			]) : '',
 
-			(!isFttrSlave && isFttrDisabled) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
-				E('span', {}, _('FTTR automatic adoption is paused after a manual unbind or after Mesh was switched off here. Re-enable it to allow this device to rejoin an upstream ZWRT FTTR Master.')),
-				E('button', { 'type': 'button', 'class': 'zmesh-btn zmesh-btn-primary', 'click': rejoinClick }, _('Re-enable FTTR Auto-Adoption'))
+			(d.fttr_slave && !isAgent) ? E('div', { 'class': 'zmesh-banner' }, [
+				E('span', {}, _('This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it.')),
+				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'zmesh-btn zmesh-btn-danger',
+						'click': unbindClick
+					}, _('Unbind & Restore Standalone Router'))
+				])
 			]) : '',
 
-			(!isEnabled && !isFttrSlave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+			(!isEnabled && !d.fttr_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {}, _('Mesh is currently disabled (background daemon stopped, using no system resources). To enable Mesh networking and wireless sync, go to Quick Setup, check “Enable Mesh”, and save.')),
 				E('a', { 'class': 'zmesh-btn zmesh-btn-primary', 'href': L.url('admin/network/zmesh/quick') }, _('Go to Enable Mesh'))
 			]) : '',
 
 			pairRem > 0 ? self.renderPairPanel(d, pairRem, container) : '',
+
+			waiting.length ? E('div', { 'style': 'display:flex;flex-direction:column;gap:8px;' }, waiting.map(admitBanner)) : '',
 
 			rogueAlerts.length ? E('div', { 'class': 'zmesh-banner zmesh-banner-err' }, [
 				E('div', { 'style': 'display:flex;flex-direction:column;gap:4px;' }, rogueAlerts.map(function(ra) {
@@ -825,8 +876,7 @@ return view.extend({
 				E('span', {}, [
 					isAgent ?
 						(_('This device is in Managed Agent mode; Wi-Fi and roaming policies are synced by controller (') + (d.controller_ip || 'L2-1905') + _('). Hold the physical WPS button for ≥8s or click the button on the right to unbind and restore 192.168.1.1.')) :
-						_('Mesh is not yet active on this device (silent by default to prevent accidental binding). For a primary gateway without a physical WPS button, click “Start as Controller & Pair”, then press the Mesh / WPS button on the vendor agent; to join as an agent, click “Join Controller as Agent”.')
-				]),
+						_('Mesh is not yet active on this device (silent by default to prevent accidental binding). For a primary gateway without a physical WPS button, click “Start as Controller & Pair”, then press the Mesh / WPS button on the vendor agent; to join as an agent, click “Join Controller as Agent”.') ]),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					isUncfg ? E('button', {
 						'type': 'button',

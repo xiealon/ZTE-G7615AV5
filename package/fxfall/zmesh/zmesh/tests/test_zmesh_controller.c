@@ -64,6 +64,252 @@ static void test_wsc_m1_m2_roundtrip(void)
 	printf("[PASS] WSC 2.0 M1-M2 DH-1536 + AES-128-CBC + Authenticator + Tamper Reject\n");
 }
 
+#ifndef ZMESH_NO_WSC
+/* RF Bands attribute (0x103C) of a WSC message, 0 when absent */
+static uint8_t wsc_rf_bands(const uint8_t *v, size_t len)
+{
+	size_t off = 0U;
+
+	while (off + 4U <= len) {
+		uint16_t t = (uint16_t)((v[off] << 8) | v[off + 1U]);
+		uint16_t l = (uint16_t)((v[off + 2U] << 8) | v[off + 3U]);
+
+		if (off + 4U + l > len)
+			break;
+		if (t == 0x103CU && l == 1U)
+			return v[off + 4U];
+		off += 4U + l;
+	}
+	return 0U;
+}
+
+static void perband_intent(struct zmesh_intent_ir *in)
+{
+	memset(in, 0, sizeof(*in));
+	snprintf(in->ssid, sizeof(in->ssid), "Home-2G");
+	snprintf(in->passphrase, sizeof(in->passphrase), "pass-2g-1234");
+	in->akm_mask = ZMESH_AKM_PSK2_SAE;
+	in->split_band = true;
+	snprintf(in->ssid_5g, sizeof(in->ssid_5g), "Home-5G");
+	snprintf(in->passphrase_5g, sizeof(in->passphrase_5g), "pass-5g-5678");
+	in->akm_mask_5g = ZMESH_AKM_SAE;
+}
+
+/*
+ * One M1 with RF Bands @peer_rf -> M2 planned for @caps; returns the WSC TLV
+ * count and checks every TLV decrypts for the enrollee.
+ */
+static size_t run_m2(const struct zmesh_intent_ir *in, uint8_t peer_rf, uint32_t caps,
+		     struct zmesh_intent_ir got[2], uint8_t got_rf[2])
+{
+	static uint8_t m1[1536], m2[1536];
+	struct zmesh_wsc_session *enr = calloc(1U, sizeof(*enr));
+	struct zmesh_wsc_session *reg = calloc(1U, sizeof(*reg));
+	uint8_t al[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x01 };
+	uint8_t ruid[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x02 };
+	struct zmesh_intent_ir plan[2];
+	uint8_t plan_rf[2];
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tlvs;
+	const struct zmesh_tlv_span *wsc;
+	size_t m1_len = 0U, m2_len = 0U, n, i, k = 0U;
+
+	assert(enr && reg);
+	assert(zmesh_wsc_build_m1_cmdu(enr, al, ruid, 1U, NULL, m1, sizeof(m1), &m1_len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(m1, m1_len, &hdr, &tlvs) == ZMESH_OK);
+	wsc = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+	assert(wsc && zmesh_wsc_parse_m1_tlv(wsc->val, wsc->len, reg) == ZMESH_OK);
+	reg->peer_rf_bands = peer_rf;
+
+	n = zmesh_wsc_m2_plan(in, reg->peer_rf_bands, caps, plan, plan_rf);
+	assert(n == 1U || n == 2U);
+	assert(zmesh_wsc_build_m2_multi_cmdu(reg, ruid, plan, plan_rf, n, 2U, NULL,
+					     m2, sizeof(m2), &m2_len) == ZMESH_OK);
+	assert(m2_len <= 1500U);
+	assert(zmesh_cmdu_parse(m2, m2_len, &hdr, &tlvs) == ZMESH_OK);
+	for (i = 0U; i < tlvs.count; ++i) {
+		if (tlvs.items[i].type != ZMESH_TLV_WSC)
+			continue;
+		assert(k < n);
+		got_rf[k] = wsc_rf_bands(tlvs.items[i].val, tlvs.items[i].len);
+		assert(got_rf[k] == plan_rf[k]);
+		assert(zmesh_wsc_parse_m2_tlv(enr, tlvs.items[i].val, tlvs.items[i].len,
+					      &got[k]) == ZMESH_OK);
+		k++;
+	}
+	assert(k == n);
+	zmesh_wsc_session_clear(enr);
+	zmesh_wsc_session_clear(reg);
+	free(enr);
+	free(reg);
+	return n;
+}
+
+static void test_wsc_m2_per_band(void)
+{
+	struct zmesh_intent_ir in, got[2], flat;
+	uint8_t rf[2];
+
+	perband_intent(&in);
+
+	/* Per-radio M1 (stock ZTE agents): 2.4G radio -> 2.4G SSID/key */
+	assert(run_m2(&in, ZMESH_RF_2G, 0U, got, rf) == 1U);
+	assert(rf[0] == ZMESH_RF_2G && strcmp(got[0].ssid, "Home-2G") == 0);
+	assert(strcmp(got[0].passphrase, "pass-2g-1234") == 0);
+	assert(got[0].akm_mask == ZMESH_AKM_PSK2_SAE);
+
+	/* 5G radio -> 5G SSID/key/AKM */
+	assert(run_m2(&in, ZMESH_RF_5G, 0U, got, rf) == 1U);
+	assert(rf[0] == ZMESH_RF_5G && strcmp(got[0].ssid, "Home-5G") == 0);
+	assert(strcmp(got[0].passphrase, "pass-5g-5678") == 0);
+	assert(got[0].akm_mask == ZMESH_AKM_SAE);
+
+	/* 6G radio without own values -> 5G ones */
+	assert(run_m2(&in, ZMESH_RF_6G, 0U, got, rf) == 1U);
+	assert(strcmp(got[0].ssid, "Home-5G") == 0);
+
+	/* Multi-band M1 from an agent without the capability: legacy single TLV */
+	assert(run_m2(&in, ZMESH_RF_2G | ZMESH_RF_5G, ZMESH_EXT_CAP_WSC_M1M2, got, rf) == 1U);
+	assert(rf[0] == (ZMESH_RF_2G | ZMESH_RF_5G) && strcmp(got[0].ssid, "Home-2G") == 0);
+
+	/* Multi-band M1 with ZMESH_EXT_CAP_WSC_PER_BAND: one TLV per band, one frame */
+	assert(run_m2(&in, ZMESH_RF_2G | ZMESH_RF_5G,
+		      ZMESH_EXT_CAP_WSC_M1M2 | ZMESH_EXT_CAP_WSC_PER_BAND, got, rf) == 2U);
+	assert(rf[0] == ZMESH_RF_2G && strcmp(got[0].ssid, "Home-2G") == 0);
+	assert(rf[1] == ZMESH_RF_5G && strcmp(got[1].ssid, "Home-5G") == 0);
+	assert(strcmp(got[1].passphrase, "pass-5g-5678") == 0);
+
+	/* M1 without RF Bands: treated as 2.4G+5G */
+	assert(run_m2(&in, 0U, ZMESH_EXT_CAP_WSC_PER_BAND, got, rf) == 2U);
+	assert(strcmp(got[1].ssid, "Home-5G") == 0);
+
+	/* 6G with its own SSID (*_5gh); empty key/AKM take the 2.4G ones */
+	snprintf(in.ssid_5gh, sizeof(in.ssid_5gh), "Home-6G");
+	assert(run_m2(&in, ZMESH_RF_6G, 0U, got, rf) == 1U);
+	assert(strcmp(got[0].ssid, "Home-6G") == 0 &&
+	       strcmp(got[0].passphrase, "pass-2g-1234") == 0 &&
+	       got[0].akm_mask == ZMESH_AKM_PSK2_SAE);
+	in.ssid_5gh[0] = '\0';
+
+	/* Open 5G with an empty 5G key: the 2.4G passphrase does not leak (#386) */
+	in.passphrase_5g[0] = '\0';
+	in.akm_mask_5g = ZMESH_AKM_OPEN;
+	assert(run_m2(&in, ZMESH_RF_5G, 0U, got, rf) == 1U);
+	assert(strcmp(got[0].ssid, "Home-5G") == 0 && got[0].passphrase[0] == '\0');
+	assert(run_m2(&in, ZMESH_RF_2G | ZMESH_RF_5G, ZMESH_EXT_CAP_WSC_PER_BAND, got, rf) == 2U);
+	assert(strcmp(got[0].passphrase, "pass-2g-1234") == 0 && got[1].passphrase[0] == '\0');
+	perband_intent(&in);
+
+	/* 5G values equal to the 2.4G ones: no per-band set */
+	snprintf(in.ssid_5g, sizeof(in.ssid_5g), "Home-2G");
+	in.passphrase_5g[0] = '\0';
+	in.akm_mask_5g = 0U;
+	assert(zmesh_intent_band_mask(&in) == 0U);
+	perband_intent(&in);
+
+	/* Dual-band unification (no per-band values): today's single SSID everywhere */
+	in.split_band = false;
+	assert(run_m2(&in, ZMESH_RF_5G, 0U, got, rf) == 1U);
+	assert(strcmp(got[0].ssid, "Home-2G") == 0 && strcmp(got[0].passphrase, "pass-2g-1234") == 0);
+	assert(run_m2(&in, ZMESH_RF_2G | ZMESH_RF_5G, ZMESH_EXT_CAP_WSC_PER_BAND, got, rf) == 1U);
+	assert(strcmp(got[0].ssid, "Home-2G") == 0);
+
+	/* 6G with its own values (UCI ssid_5gh) */
+	perband_intent(&in);
+	snprintf(in.ssid_5gh, sizeof(in.ssid_5gh), "Home-6G");
+	snprintf(in.passphrase_5gh, sizeof(in.passphrase_5gh), "pass-6g-9012");
+	in.akm_mask_5gh = ZMESH_AKM_SAE;
+	/* 5G+6G M1 (no 2.4G radio): a TLV each */
+	assert(run_m2(&in, ZMESH_RF_5G | ZMESH_RF_6G, ZMESH_EXT_CAP_WSC_PER_BAND, got, rf) == 2U);
+	assert(rf[0] == ZMESH_RF_5G && strcmp(got[0].ssid, "Home-5G") == 0);
+	assert(rf[1] == ZMESH_RF_6G && strcmp(got[1].ssid, "Home-6G") == 0);
+	assert(strcmp(got[1].passphrase, "pass-6g-9012") == 0);
+	/* 6G-only M1 */
+	assert(run_m2(&in, ZMESH_RF_6G, 0U, got, rf) == 1U && strcmp(got[0].ssid, "Home-6G") == 0);
+	/* All three differ: two TLVs fit a frame, 6G rides with 5G */
+	assert(run_m2(&in, ZMESH_RF_2G | ZMESH_RF_5G | ZMESH_RF_6G,
+		      ZMESH_EXT_CAP_WSC_M1M2 | ZMESH_EXT_CAP_WSC_PER_BAND, got, rf) == 2U);
+	assert(rf[0] == ZMESH_RF_2G && strcmp(got[0].ssid, "Home-2G") == 0);
+	assert(rf[1] == (ZMESH_RF_5G | ZMESH_RF_6G) && strcmp(got[1].ssid, "Home-5G") == 0);
+	/* Older agent: still the single TLV with the 2.4G values */
+	assert(run_m2(&in, ZMESH_RF_2G | ZMESH_RF_5G | ZMESH_RF_6G, 0U, got, rf) == 1U);
+	assert(strcmp(got[0].ssid, "Home-2G") == 0);
+	/* 6G equal to 5G shares the 5G TLV */
+	perband_intent(&in);
+	assert(run_m2(&in, ZMESH_RF_2G | ZMESH_RF_5G | ZMESH_RF_6G,
+		      ZMESH_EXT_CAP_WSC_PER_BAND, got, rf) == 2U);
+	assert(rf[0] == ZMESH_RF_2G && rf[1] == (ZMESH_RF_5G | ZMESH_RF_6G));
+	assert(strcmp(got[1].ssid, "Home-5G") == 0);
+	/* Only 6G own: 2.4G and 5G share a TLV, 6G gets its own */
+	memcpy(in.ssid_5gh, in.ssid_5g, sizeof(in.ssid_5gh));
+	memcpy(in.passphrase_5gh, in.passphrase_5g, sizeof(in.passphrase_5gh));
+	in.akm_mask_5gh = in.akm_mask_5g;
+	in.ssid_5g[0] = '\0';
+	assert(run_m2(&in, ZMESH_RF_2G | ZMESH_RF_5G | ZMESH_RF_6G,
+		      ZMESH_EXT_CAP_WSC_PER_BAND, got, rf) == 2U);
+	assert(rf[0] == (ZMESH_RF_2G | ZMESH_RF_5G) && strcmp(got[0].ssid, "Home-2G") == 0);
+	assert(rf[1] == ZMESH_RF_6G && strcmp(got[1].ssid, "Home-5G") == 0);
+
+	/* zmesh_intent_for_band */
+	perband_intent(&in);
+	zmesh_intent_for_band(&in, ZMESH_RF_2G | ZMESH_RF_5G, &flat);
+	assert(strcmp(flat.ssid, "Home-2G") == 0 && !flat.split_band &&
+	       flat.ssid_5g[0] == '\0' && flat.passphrase_5g[0] == '\0');
+	zmesh_intent_for_band(&in, ZMESH_RF_5G | ZMESH_RF_6G, &flat);
+	assert(strcmp(flat.ssid, "Home-5G") == 0 && flat.akm_mask == ZMESH_AKM_SAE);
+
+	printf("[PASS] WSC M2 per band: 2.4G/5G/6G radios, multi-band gated on caps, unified\n");
+}
+#endif
+
+static void test_ext_intent_per_band(void)
+{
+	static uint8_t buf[1536];
+	struct zmesh_cmdu_writer w;
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tlvs;
+	struct zmesh_intent_ir in, out;
+	const uint8_t *p;
+	size_t len = 0U, plen = 0U;
+
+	memset(&in, 0, sizeof(in));
+	in.tx_id = 7U;
+	snprintf(in.ssid, sizeof(in.ssid), "Home-2G");
+	snprintf(in.passphrase, sizeof(in.passphrase), "pass-2g-1234");
+	in.akm_mask = ZMESH_AKM_PSK2_SAE;
+	in.split_band = true;
+	snprintf(in.ssid_5g, sizeof(in.ssid_5g), "Home-5G");
+	snprintf(in.passphrase_5g, sizeof(in.passphrase_5g), "pass-5g-5678");
+	in.akm_mask_5g = ZMESH_AKM_SAE;
+
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_VENDOR_SPECIFIC, 1U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_intent(&w, &in, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tlvs) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_INTENT_DELTA, NULL, &plen);
+	assert(p != NULL);
+	assert(zmesh_ext_parse_intent(p, plen, &out) == ZMESH_OK);
+	assert(strcmp(out.ssid, "Home-2G") == 0 && zmesh_intent_band_mask(&out) == ZMESH_RF_5G);
+	assert(strcmp(out.ssid_5g, "Home-5G") == 0);
+	assert(strcmp(out.passphrase_5g, "pass-5g-5678") == 0);
+	assert(out.akm_mask_5g == ZMESH_AKM_SAE);
+
+	/* An older reader sees the body up to psk only: same 2.4G result */
+	assert(zmesh_ext_parse_intent(p, 8U + 1U + 7U + 1U + 12U, &out) == ZMESH_OK);
+	assert(strcmp(out.ssid, "Home-2G") == 0 && zmesh_intent_band_mask(&out) == 0U);
+
+	/* Unified: no tail at all */
+	in.split_band = false;
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_VENDOR_SPECIFIC, 2U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_intent(&w, &in, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tlvs) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_INTENT_DELTA, NULL, &plen);
+	assert(p != NULL && plen == 8U + 1U + 7U + 1U + 12U);
+	assert(zmesh_ext_parse_intent(p, plen, &out) == ZMESH_OK && zmesh_intent_band_mask(&out) == 0U);
+	printf("[PASS] ZMesh-Ext intent per-band tail round trip, old readers unaffected\n");
+}
+
 static void test_zmesh_ext_hmac_and_udp(void)
 {
 	uint8_t cmdu[512], udp_pkt[600];
@@ -433,7 +679,7 @@ static void test_stateful_dispatch_and_1905_tlvs(void)
 
 static void test_stage_z2_foundation(void)
 {
-	/* CP-Z2-01 (FG-ZIR-01): ABI v3 struct size & mismatch rejection */
+	/* CP-Z2-01 (FG-ZIR-01): ABI v2 struct size & mismatch rejection */
 	{
 		struct zmeshd_ir_ctx ctx;
 		struct zmesh_mod_desc bad_desc = g_mock_desc;
@@ -578,6 +824,271 @@ static void test_stage_z2_foundation(void)
 	printf("[PASS] Stage Z2 Foundation: ABI v1 + CRC32_raw0 + AES-256-ECB (NIST) + RSA-2048 + LLDP + Counter-Proofs\n");
 }
 
+#ifdef ZMESH_BUILTIN_MOD_TPLINK_TPDS
+/*
+ * A zmeshd (any role) must not make its controller adopt it as a TP-Link RE:
+ * the TPDS module then swallows the node's zmesh-agent AP-Autoconfig Search
+ * and WSC M1, and the standard M1->M2 registrar never runs.
+ */
+static struct zmesh_node_ir g_tp_nodes[4];
+static size_t g_tp_node_cnt;
+static int g_tp_tplink_adds;
+static int g_tp_sends;
+static uint8_t g_tp_last_disc[512];
+static size_t g_tp_last_disc_len;
+
+static int tp_mock_send_frag(void *ctx, const uint8_t dst[6], uint16_t msg_type,
+			     uint16_t mid, uint8_t flags, const uint8_t *tlv, size_t tlv_len)
+{
+	(void)ctx; (void)dst; (void)mid; (void)flags;
+	g_tp_sends++;
+	if (msg_type == ZMESH_CMDU_TOPO_DISCOVERY && tlv_len <= sizeof(g_tp_last_disc)) {
+		memcpy(g_tp_last_disc, tlv, tlv_len);
+		g_tp_last_disc_len = tlv_len;
+	}
+	return 0;
+}
+
+static struct zmesh_node_ir *tp_mock_find_node(void *ctx, const uint8_t al[6])
+{
+	size_t i;
+
+	(void)ctx;
+	for (i = 0U; i < g_tp_node_cnt; ++i)
+		if (memcmp(g_tp_nodes[i].al_mac, al, 6U) == 0)
+			return &g_tp_nodes[i];
+	return NULL;
+}
+
+static struct zmesh_node_ir *tp_mock_find_or_add(void *ctx, const uint8_t al[6],
+						 const char *proto)
+{
+	struct zmesh_node_ir *n = tp_mock_find_node(ctx, al);
+
+	if (proto && strcmp(proto, "tplink_tpds") == 0)
+		g_tp_tplink_adds++;
+	if (!n && g_tp_node_cnt < 4U) {
+		n = &g_tp_nodes[g_tp_node_cnt++];
+		memset(n, 0, sizeof(*n));
+		memcpy(n->al_mac, al, 6U);
+	}
+	return n;
+}
+
+static void tp_mock_host(struct zmesh_mod_host_api *h, const uint8_t al[6],
+			 bool controller, uint64_t now_ms)
+{
+	memset(h, 0, sizeof(*h));
+	memcpy(h->local_al_mac, al, 6U);
+	h->now_ms = now_ms;
+	h->is_controller = controller;
+	h->send_cmdu_frag = tp_mock_send_frag;
+	h->find_or_add_node = tp_mock_find_or_add;
+	h->find_node = tp_mock_find_node;
+}
+
+static int tp_feed(struct zmeshd_ir_ctx *ctx, const struct zmesh_mod_host_api *h,
+		   const uint8_t src[6], const uint8_t *frame, size_t len)
+{
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tlvs;
+
+	assert(zmesh_cmdu_parse(frame, len, &hdr, &tlvs) == ZMESH_OK);
+	return zmeshd_ir_dispatch_rx_cmdu(ctx, h, src, hdr.msg_type, hdr.mid,
+					  ZMESH_1905_FLAG_LAST_FRAG,
+					  frame + ZMESH_1905_HDR_LEN,
+					  len - ZMESH_1905_HDR_LEN);
+}
+
+static void test_tplink_cap_announce_not_adopted(void)
+{
+	/* synthetic, locally administered test addresses */
+	const uint8_t slave[6] = { 0x02, 0x5A, 0x00, 0x00, 0x00, 0x08 };
+	const uint8_t ctrl[6]  = { 0x02, 0x5A, 0x00, 0x00, 0x00, 0x01 };
+	const uint8_t re[6]    = { 0x02, 0x5A, 0x00, 0x00, 0x00, 0x2E };
+	const uint8_t slave2[6] = { 0x02, 0x5A, 0x00, 0x00, 0x00, 0x09 };
+	const uint8_t re2[6]   = { 0x02, 0x5A, 0x00, 0x00, 0x00, 0x2F };
+	const uint8_t tp_oui[3] = { 0x00, 0x0A, 0xEB };
+	struct zmeshd_ir_ctx ctx;
+	struct zmesh_mod_host_api agent_h, ctrl_h;
+	struct zmesh_wsc_session *enr = calloc(1U, sizeof(*enr));
+	struct zmesh_cmdu_writer w;
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tlvs;
+	struct zmesh_rx_frame rx;
+	struct zmesh_ir_event ev;
+	uint8_t disc[600], buf[1536], srch[256], body[16];
+	size_t dlen = 0U, blen = 0U, slen = 0U;
+
+	assert(enr);
+	zmeshd_ir_init(&ctx);
+	assert(zmeshd_ir_register_builtin(&ctx, zmesh_mod_tplink_tpds_desc()) == ZMESH_OK);
+#ifdef ZMESH_BUILTIN_MOD_EASYMESH
+	assert(zmeshd_ir_register_builtin(&ctx, zmesh_mod_easymesh_desc()) == ZMESH_OK);
+#endif
+
+	/* 1. agent-role zmeshd: no CAP discovery, no TPDS handling at all */
+	tp_mock_host(&agent_h, slave, false, 1000U);
+	g_tp_sends = 0;
+	zmeshd_ir_dispatch_tick(&ctx, &agent_h, NULL, 0U);
+	assert(g_tp_sends == 0);
+
+	/* 2. a controller zmeshd still announces itself as TP-Link CAP */
+	tp_mock_host(&agent_h, slave, true, 1000U);
+	g_tp_last_disc_len = 0U;
+	zmeshd_ir_dispatch_tick(&ctx, &agent_h, NULL, 0U);
+	assert(g_tp_sends > 0 && g_tp_last_disc_len > 0U);
+
+	/* That announce, as sent by an older zmeshd on the slave, wrapped as a CMDU */
+	disc[0] = 0x00U; disc[1] = 0x00U;
+	disc[2] = 0x00U; disc[3] = (uint8_t)ZMESH_CMDU_TOPO_DISCOVERY;
+	disc[4] = 0x00U; disc[5] = 0x07U; disc[6] = 0x00U;
+	disc[7] = ZMESH_1905_FLAG_LAST_FRAG;
+	memcpy(disc + ZMESH_1905_HDR_LEN, g_tp_last_disc, g_tp_last_disc_len);
+	dlen = ZMESH_1905_HDR_LEN + g_tp_last_disc_len;
+	memset(disc + dlen, 0, 3U);
+	dlen += 3U;
+
+	/* 3. the controller must not adopt the announcing slave as a TP-Link RE */
+	tp_mock_host(&ctrl_h, ctrl, true, 2000U);
+	g_tp_tplink_adds = 0;
+	assert(tp_feed(&ctx, &ctrl_h, slave, disc, dlen) == 0);
+	assert(g_tp_tplink_adds == 0);
+	assert(zmesh_cmdu_parse(disc, dlen, &hdr, &tlvs) == ZMESH_OK);
+	memset(&rx, 0, sizeof(rx));
+	rx.ethertype = ZMESH_ETH_P_1905;
+	rx.msg_type = hdr.msg_type;
+	rx.tlvs = &tlvs;
+	memcpy(rx.src_mac, slave, 6U);
+	{
+		zmesh_err_t trc = zmeshd_ir_translate_rx(&ctx, &rx, &ev);
+		assert(trc != ZMESH_OK || strcmp(ev.source_proto, "tplink_tpds") != 0);
+	}
+
+	/* ... so its zmesh-agent Search and WSC M1 go to the standard registrar */
+	assert(zmesh_1905_build_autocfg_search(buf, sizeof(buf), &blen, 8U, slave,
+					       ZMESH_1905_BAND_5G, NULL) == ZMESH_OK);
+	assert(tp_feed(&ctx, &ctrl_h, slave, buf, blen) == 0);
+	assert(zmesh_wsc_build_m1_cmdu(enr, slave, slave, 9U, NULL,
+				       buf, sizeof(buf), &blen) == ZMESH_OK);
+	assert(tp_feed(&ctx, &ctrl_h, slave, buf, blen) == 0);
+	zmesh_wsc_session_clear(enr);
+
+	/* 4. a genuine TP-Link RE (0x68 = its CAP's AL) is still adopted */
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_TOPO_DISCOVERY, 10U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AL_MAC, re, 6U) == ZMESH_OK);
+	body[0] = 0x68U; body[1] = 0x00U; body[2] = 0x06U;
+	memcpy(body + 3U, ctrl, 6U);
+	assert(zmesh_cmdu_put_vendor_tlv(&w, tp_oui, body, 9U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &blen) == ZMESH_OK);
+	g_tp_tplink_adds = 0;
+	(void)tp_feed(&ctx, &ctrl_h, re, buf, blen);
+	assert(g_tp_tplink_adds > 0);
+	assert(zmesh_1905_build_autocfg_search(buf, sizeof(buf), &blen, 11U, re,
+					       ZMESH_1905_BAND_5G, NULL) == ZMESH_OK);
+	assert(tp_feed(&ctx, &ctrl_h, re, buf, blen) == 1);
+
+	/*
+	 * 5. a second slave whose plain TPDS frame won the race was adopted;
+	 *    its next CAP announce releases it
+	 */
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_TOPO_DISCOVERY, 12U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AL_MAC, slave2, 6U) == ZMESH_OK);
+	body[0] = 0x92U; body[1] = 0x00U; body[2] = 0x01U; body[3] = 0x01U;
+	assert(zmesh_cmdu_put_vendor_tlv(&w, tp_oui, body, 4U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &blen) == ZMESH_OK);
+	(void)tp_feed(&ctx, &ctrl_h, slave2, buf, blen);
+	assert(zmesh_1905_build_autocfg_search(srch, sizeof(srch), &slen, 13U, slave2,
+					       ZMESH_1905_BAND_5G, NULL) == ZMESH_OK);
+	assert(tp_feed(&ctx, &ctrl_h, slave2, srch, slen) == 1); /* hijacked */
+
+	tp_mock_host(&agent_h, slave2, true, 20000U); /* slave2's own announce */
+	g_tp_last_disc_len = 0U;
+	zmeshd_ir_dispatch_tick(&ctx, &agent_h, NULL, 0U);
+	assert(g_tp_last_disc_len > 0U);
+	disc[5] = 0x0EU;
+	memcpy(disc + ZMESH_1905_HDR_LEN, g_tp_last_disc, g_tp_last_disc_len);
+	dlen = ZMESH_1905_HDR_LEN + g_tp_last_disc_len;
+	memset(disc + dlen, 0, 3U);
+	dlen += 3U;
+	assert(tp_feed(&ctx, &ctrl_h, slave2, disc, dlen) == 0);
+	assert(tp_feed(&ctx, &ctrl_h, slave2, srch, slen) == 0); /* released */
+
+	/*
+	 * 6. an older zmeshd's encrypted multicast (sub 0x59, undecryptable here)
+	 *    must not re-adopt a sender known as CAP
+	 */
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_VENDOR_SPECIFIC, 14U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	memset(body, 0xA5, sizeof(body));
+	body[0] = 0x59U; body[1] = 0x00U; body[2] = 0x06U;
+	assert(zmesh_cmdu_put_vendor_tlv(&w, tp_oui, body, 12U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &blen) == ZMESH_OK);
+	ctrl_h.now_ms = 21000U;
+	assert(tp_feed(&ctx, &ctrl_h, slave2, buf, blen) == 1);
+	assert(tp_feed(&ctx, &ctrl_h, slave2, srch, slen) == 0);
+
+	/* 7. nor does the tick's node-table sync (node still labelled tplink_tpds) */
+	memset(&g_tp_nodes[3], 0, sizeof(g_tp_nodes[3]));
+	memcpy(g_tp_nodes[3].al_mac, slave2, 6U);
+	snprintf(g_tp_nodes[3].proto_id, sizeof(g_tp_nodes[3].proto_id), "tplink_tpds");
+	g_tp_nodes[3].online = true;
+	zmeshd_ir_dispatch_tick(&ctx, &ctrl_h, &g_tp_nodes[3], 1U);
+	assert(tp_feed(&ctx, &ctrl_h, slave2, srch, slen) == 0);
+
+	/* counter-check: the same 0x59 frame from an unknown sender still kicks an RE */
+	assert(tp_feed(&ctx, &ctrl_h, re2, buf, blen) == 1);
+	assert(zmesh_1905_build_autocfg_search(srch, sizeof(srch), &slen, 15U, re2,
+					       ZMESH_1905_BAND_5G, NULL) == ZMESH_OK);
+	assert(tp_feed(&ctx, &ctrl_h, re2, srch, slen) == 1);
+
+	/*
+	 * 8. the shape seen from an older agent-role zmeshd: sub 0x59 + 0x58 in
+	 *    one vendor CMDU, then the node row still labelled tplink_tpds.
+	 *    Swallowed, no adoption, its Search still goes to the registrar.
+	 */
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_VENDOR_SPECIFIC, 16U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	memset(body, 0, sizeof(body));
+	body[0] = 0x59U; body[1] = 0x00U; body[2] = 0x0AU;
+	assert(zmesh_cmdu_put_vendor_tlv(&w, tp_oui, body, 13U) == ZMESH_OK);
+	memset(body, 0xA5, sizeof(body));
+	body[0] = 0x58U; body[1] = 0x00U; body[2] = 0x0DU;
+	assert(zmesh_cmdu_put_vendor_tlv(&w, tp_oui, body, 16U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &blen) == ZMESH_OK);
+	assert(zmesh_1905_build_autocfg_search(srch, sizeof(srch), &slen, 17U, slave2,
+					       ZMESH_1905_BAND_5G, NULL) == ZMESH_OK);
+	g_tp_tplink_adds = 0;
+	assert(tp_feed(&ctx, &ctrl_h, slave2, buf, blen) == 1);
+	zmeshd_ir_dispatch_tick(&ctx, &ctrl_h, &g_tp_nodes[3], 1U);
+	assert(g_tp_tplink_adds == 0);
+	assert(tp_feed(&ctx, &ctrl_h, slave2, srch, slen) == 0);
+
+	/*
+	 * 9. if that unit later acts as an RE of this CAP (plain frame, 0x68 =
+	 *    this CAP), it is adopted at once, not after the TTL
+	 */
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_TOPO_DISCOVERY, 18U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AL_MAC, slave2, 6U) == ZMESH_OK);
+	memset(body, 0, sizeof(body));
+	body[0] = 0x68U; body[1] = 0x00U; body[2] = 0x06U;
+	memcpy(body + 3U, ctrl, 6U);
+	assert(zmesh_cmdu_put_vendor_tlv(&w, tp_oui, body, 9U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &blen) == ZMESH_OK);
+	g_tp_tplink_adds = 0;
+	(void)tp_feed(&ctx, &ctrl_h, slave2, buf, blen);
+	assert(g_tp_tplink_adds > 0);
+	assert(tp_feed(&ctx, &ctrl_h, slave2, srch, slen) == 1);
+
+	free(enr);
+	zmeshd_ir_destroy(&ctx);
+	printf("[PASS] TP-Link TPDS: zmeshd CAP announce not adopted as RE, agent role silent\n");
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	const char *mod_dir = (argc > 1) ? argv[1] : "/tmp/zmesh-controller-build/modules";
@@ -585,9 +1096,16 @@ int main(int argc, char **argv)
 
 	test_stage_z2_foundation();
 	test_wsc_m1_m2_roundtrip();
+#ifndef ZMESH_NO_WSC
+	test_wsc_m2_per_band();
+#endif
+	test_ext_intent_per_band();
 	test_zmesh_ext_hmac_and_udp();
 	test_stateful_dispatch_and_1905_tlvs();
 	test_translator_routing(mod_dir, prof_dir);
+#ifdef ZMESH_BUILTIN_MOD_TPLINK_TPDS
+	test_tplink_cap_announce_not_adopted();
+#endif
 	printf("[PASS] All zmesh controller & protocol tests passed!\n");
 	return 0;
 }

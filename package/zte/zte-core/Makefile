@@ -73,21 +73,12 @@ define Build/InstallDev
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/libztecore.a $(1)/usr/lib/libztecore.a
 endef
 
-define Package/zte-core/conffiles
-/etc/config/zte_mcast
-endef
-
 define Package/zte-core/install
-	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/config $(1)/etc/init.d $(1)/usr/libexec \
-		$(1)/etc/hotplug.d/iface $(1)/etc/hotplug.d/net
+	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/zte-core $(1)/usr/sbin/zte-core
 	$(INSTALL_BIN) ./files/usr/sbin/zwrt-ppu-selftest $(1)/usr/sbin/zwrt-ppu-selftest
-	$(INSTALL_CONF) ./files/etc/config/zte_mcast $(1)/etc/config/zte_mcast
-	$(INSTALL_BIN) ./files/etc/init.d/zte-mcast $(1)/etc/init.d/zte-mcast
-	$(INSTALL_BIN) ./files/usr/libexec/zte-mcast-snoop $(1)/usr/libexec/zte-mcast-snoop
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
 	$(INSTALL_DATA) ./files/etc/hotplug.d/iface/40-zx279133-encaplimit $(1)/etc/hotplug.d/iface/40-zx279133-encaplimit
-	$(INSTALL_DATA) ./files/etc/hotplug.d/iface/40-zte-mcast $(1)/etc/hotplug.d/iface/40-zte-mcast
-	$(INSTALL_DATA) ./files/etc/hotplug.d/iface/40-zte-mcast $(1)/etc/hotplug.d/net/40-zte-mcast
 endef
 
 define Package/zte-client-limits/install

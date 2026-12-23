@@ -98,7 +98,7 @@ static void test_config(const char *conf_path)
 
 	/*
 	 * Split band with the 5G/6G keys empty: sync-local-wifi.uc defaults
-	 * (ssid + essid_suffix, ssid + "-6G", the 2.4G key and encryption)
+	 * (ssid + essid_suffix, the 2.4G key and encryption; 6G as 5G)
 	 */
 	write_file_str(conf_path,
 		       "{\n"
@@ -116,7 +116,7 @@ static void test_config(const char *conf_path)
 	assert(strcmp(st->fh.band[1].bss[0].ssid, "Home_5") == 0);
 	assert(strcmp(st->fh.band[1].bss[0].passphrase, "home-pass-24") == 0);
 	assert(st->fh.band[1].bss[0].akm_mask == ZMESH_AKM_PSK2);
-	assert(strcmp(st->fh.band[2].bss[0].ssid, "Home-6G") == 0);
+	assert(strcmp(st->fh.band[2].bss[0].ssid, "Home_5") == 0);
 
 	/* Open split-band 5G and a too short guest key: open, and no key in the table */
 	write_file_str(conf_path,
@@ -268,27 +268,16 @@ static void test_config(const char *conf_path)
 		st->wsc_sess.peer_rf_bands = 0x02U;	/* stock single-band 5G M1 */
 		/* stock M1 Manufacturer: "ZTE" padded with NULs on the wire */
 		(void)snprintf(st->wsc_sess.peer_vendor, sizeof(st->wsc_sess.peer_vendor), "ZTE");
-		/* zte_acd off: no multi-BSS M2, the caller sends the single-TLV one */
-		{
-			uint64_t tx = st->net.tx_frames;
-
-			st->fh_cfg.zte_acd = false;
-			assert(!wsc_m2_per_band(st, al, ruid, 11U, &tlvs));
-			assert(st->net.tx_frames == tx);
-			st->fh_cfg.zte_acd = true;
-			assert(wsc_m2_per_band(st, al, ruid, 11U, &tlvs));
-			assert(st->net.tx_frames > tx);
-			/* it wiped the intents */
-			assert(wsc_band_intents(st, 1U, st->m2_intents) == n);
-		}
+		st->fh_cfg.zte_acd = false;
+		assert(wsc_m2_manufacturer(st) == NULL);
 		assert(zmesh_wsc_build_m2_tlvs(&st->wsc_sess, ruid, st->m2_intents, n, 0x02U,
-					       NULL, tl, 2560U, &tl_len) == ZMESH_OK);
+					       wsc_m2_manufacturer(st), tl, 2560U, &tl_len) == ZMESH_OK);
 		p = 9U;
 		while (p + 3U <= tl_len && tl[p] == ZMESH_TLV_WSC) {
 			uint16_t l = (uint16_t)((tl[p + 1] << 8) | tl[p + 2]), ml = 0U;
 			const uint8_t *mf = m2_attr(tl + p + 3U, l, 0x1021U, &ml);
 
-			/* no Manufacturer given: "ZWRT" */
+			/* zte_acd off: "ZWRT", the agent skips its ACD vendor phase */
 			assert(mf && ml == 4U && memcmp(mf, "ZWRT", 4U) == 0);
 			memset(&out, 0, sizeof(out));
 			assert(zmesh_wsc_parse_m2_tlv(enr, tl + p + 3U, l, &out) == ZMESH_OK);
@@ -299,6 +288,7 @@ static void test_config(const char *conf_path)
 		assert(k == 2U);
 
 		/* zte_acd on: every per-band M2 echoes the agent's Manufacturer */
+		st->fh_cfg.zte_acd = true;
 		assert(wsc_m2_manufacturer(st) != NULL &&
 		       strcmp(wsc_m2_manufacturer(st), "ZTE") == 0);
 		assert(zmesh_wsc_build_m2_tlvs(&st->wsc_sess, ruid, st->m2_intents, n, 0x02U,
@@ -461,72 +451,131 @@ static void test_m2_multi(void)
 	printf("[PASS] multi-BSS M2: one WSC TLV per BSS in table order, each verifies\n");
 }
 
-/* zmesh-agent, one M1 for 2.4G and 5G: one WSC TLV per band if it takes them */
-static void test_m2_split(void)
+/* Primary BSS of band b in the table == flat intent of that band's radios */
+static void expect_table_is_intent(struct zmeshd_state *st, unsigned int b, uint8_t rf)
+{
+	struct zmesh_intent_ir flat;
+	const struct zmesh_host_bss *p = &st->fh.band[b].bss[0];
+
+	zmesh_intent_for_band(&st->intent, rf, &flat);
+	assert(strcmp(p->ssid, flat.ssid) == 0);
+	assert(strcmp(p->passphrase, flat.passphrase) == 0);
+	assert(p->akm_mask == flat.akm_mask);
+}
+
+/*
+ * ZWRT-Mod: the fronthaul table and the per-band helpers give a band the
+ * same credentials, an open 5G holds no key, a management-only zmeshd has
+ * no fronthaul, and the ZTE per-band M2 keeps the node bookkeeping of the
+ * normal M2 (which bands got their own credentials, FT to be sent again).
+ */
+static void test_mod_per_band(const char *conf_path)
 {
 	struct zmeshd_state *st = zmeshd_state_alloc();
 	struct zmesh_wsc_session *enr = calloc(1U, sizeof(*enr));
-	const uint8_t al[6] = { 0x02, 0x00, 0x00, 0x00, 0x16, 0x25 };
-	const uint8_t ruid[6] = { 0x02, 0x00, 0x00, 0x00, 0x16, 0x26 };
-	const char *want[2] = { "Home", "Home-5G" }, *key[2] = { "home-pass-2g", "home-pass-5g" };
-	struct zmesh_ext_caps_msg caps;
-	struct zmesh_cmdu_hdr hdr;
-	struct zmesh_tlv_index tlvs;
-	const struct zmesh_tlv_span *wsc;
-	struct zmesh_intent_ir out;
-	uint8_t m1[1536], rf[2], *m2 = malloc(4096U);
-	size_t len = 0U;
-	unsigned int per_band, n = 0U;
-	uint16_t i;
+	struct zmesh_mod_host_api host;
+	const uint8_t al[6] = { 0x02, 0x00, 0x00, 0x00, 0x16, 0x35 };
+	const uint8_t ruid[6] = { 0x02, 0x00, 0x00, 0x00, 0x16, 0x36 };
+	const uint8_t rfs[2] = { ZMESH_RF_5G, ZMESH_RF_2G };
+	uint8_t m1[1536];
+	unsigned int i, acd;
+	int idx = -1;
 
-	assert(st && enr && m2);
-	st->intent.split_band = true;
-	st->intent.akm_mask = ZMESH_AKM_PSK2;
-	(void)snprintf(st->intent.ssid, sizeof(st->intent.ssid), "%s", want[0]);
-	(void)snprintf(st->intent.passphrase, sizeof(st->intent.passphrase), "%s", key[0]);
-	(void)snprintf(st->intent.ssid_5g, sizeof(st->intent.ssid_5g), "%s", want[1]);
-	(void)snprintf(st->intent.passphrase_5g, sizeof(st->intent.passphrase_5g), "%s", key[1]);
-	memset(&caps, 0, sizeof(caps));
-	for (per_band = 0U; per_band < 2U; ++per_band) {
-		caps.caps_bitmap = ZMESH_EXT_CAP_WSC_M1M2 |
-				   (per_band ? ZMESH_EXT_CAP_WSC_PER_BAND : 0U);
-		assert(zmesh_wsc_build_m1_cmdu(enr, al, ruid, 31U, &caps, m1, sizeof(m1),
-					       &len) == ZMESH_OK);
-		assert(zmesh_cmdu_parse(m1, len, &hdr, &tlvs) == ZMESH_OK);
-		wsc = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
-		assert(wsc && zmesh_wsc_parse_m1_tlv(wsc->val, wsc->len, &st->wsc_sess) == ZMESH_OK);
-		assert(wsc_m2_split(st, &tlvs, st->m2_intents, rf) == (per_band != 0U));
-	}
-	/* Same names on both bands: one TLV */
-	st->intent.split_band = false;
-	assert(!wsc_m2_split(st, &tlvs, st->m2_intents, rf));
-	st->intent.split_band = true;
-	assert(wsc_m2_split(st, &tlvs, st->m2_intents, rf));
-	assert(rf[0] == 0x01U && rf[1] == 0x02U);
-	assert(zmesh_wsc_build_m2_multi_cmdu(&st->wsc_sess, ruid, st->m2_intents, rf, 2U, 31U,
-					     NULL, m2, 4096U, &len) == ZMESH_OK);
-	assert(len <= 1500U && zmesh_cmdu_parse(m2, len, &hdr, &tlvs) == ZMESH_OK);
-	for (i = 0U; i < tlvs.count; ++i) {
-		const uint8_t *b;
-		uint16_t bl = 0U;
+	assert(st && enr);
+	/* As zmeshd.init writes it: 5G resolved, no own 5G key -> the 2.4G one */
+	write_file_str(conf_path,
+		       "{\n"
+		       "  \"ssid\": \"Home\",\n"
+		       "  \"passphrase\": \"home-pass-24\",\n"
+		       "  \"encryption\": \"psk2\",\n"
+		       "  \"smart_connect\": 0,\n"
+		       "  \"ssid_5g\": \"Home-5G\",\n"
+		       "  \"passphrase_5g\": \"home-pass-5g\",\n"
+		       "  \"encryption_5g\": \"sae\"\n"
+		       "}\n");
+	assert(load_json_config(st, conf_path));
+	build_host_api(st, &host);
+	expect_table_is_intent(st, 0U, ZMESH_RF_2G);
+	expect_table_is_intent(st, 1U, ZMESH_RF_5G);
+	assert(!st->fh_cfg.zte_acd);
 
-		if (tlvs.items[i].type != ZMESH_TLV_WSC)
-			continue;
-		assert(n < 2U);
-		b = m2_attr(tlvs.items[i].val, tlvs.items[i].len, 0x103CU, &bl);
-		assert(b && bl == 1U && b[0] == rf[n]);
-		memset(&out, 0, sizeof(out));
-		assert(zmesh_wsc_parse_m2_tlv(enr, tlvs.items[i].val, tlvs.items[i].len,
-					      &out) == ZMESH_OK);
-		assert(strcmp(out.ssid, want[n]) == 0 && strcmp(out.passphrase, key[n]) == 0);
-		n++;
+	/* Open 5G next to a keyed 2.4G: no key in the table */
+	(void)snprintf(st->intent.passphrase_5g, sizeof(st->intent.passphrase_5g), "home-pass-24");
+	st->intent.akm_mask_5g = ZMESH_AKM_OPEN;
+	build_host_api(st, &host);
+	assert(st->fh.band[1].bss[0].passphrase[0] == '\0');
+	expect_table_is_intent(st, 1U, ZMESH_RF_5G);
+	st->intent.passphrase_5g[0] = '\0';
+	build_host_api(st, &host);
+	assert(st->fh.band[1].bss[0].passphrase[0] == '\0');
+	expect_table_is_intent(st, 1U, ZMESH_RF_5G);
+	(void)snprintf(st->intent.passphrase_5g, sizeof(st->intent.passphrase_5g), "home-pass-5g");
+	st->intent.akm_mask_5g = ZMESH_AKM_SAE;
+
+	/* Management only: no controller, no fronthaul */
+	st->fh_cfg.zte_acd = true;
+	st->mgmt_only = true;
+	build_host_api(st, &host);
+	assert(!host.is_controller && !host.fronthaul && !host.mesh_enabled);
+	st->mgmt_only = false;
+	build_host_api(st, &host);
+	assert(host.is_controller && host.fronthaul == &st->fh && host.mesh_enabled);
+	st->fh_cfg.zte_acd = false;
+
+	/* One-band M1s of a stock ZTE agent: 5G, then 2.4G */
+	st->wps_gate = false;
+	for (i = 0U; i < 2U; ++i) {
+		struct zmesh_cmdu_hdr hdr;
+		struct zmesh_tlv_index tlvs;
+		uint8_t attrs[] = { 0x10, 0x3C, 0x00, 0x01, 0x00,
+				    0x10, 0x21, 0x00, 0x05, 'Z', 'T', 'E', 0x00, 0x00 };
+		uint8_t *w;
+		uint64_t hs = st->wsc_handshakes, tx = st->net.tx_frames;
+		size_t m1_len = 0U;
+		uint16_t k;
+
+		assert(zmesh_wsc_build_m1_cmdu(enr, al, ruid, 21U, NULL, m1, sizeof(m1),
+					       &m1_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m1, m1_len, &hdr, &tlvs) == ZMESH_OK);
+		/* RF Bands of one band and "ZTE" padded with NULs, as on the wire */
+		attrs[4] = rfs[i];
+		w = malloc(1024U);
+		assert(w != NULL);
+		for (k = 0U; k < tlvs.count && tlvs.items[k].type != ZMESH_TLV_WSC; ++k)
+			;
+		assert(k < tlvs.count && tlvs.items[k].len + sizeof(attrs) <= 1024U);
+		memcpy(w, tlvs.items[k].val, tlvs.items[k].len);
+		memcpy(w + tlvs.items[k].len, attrs, sizeof(attrs));
+		tlvs.items[k].val = w;
+		tlvs.items[k].len = (uint16_t)(tlvs.items[k].len + sizeof(attrs));
+		/* The multi-BSS M2 is for zte_acd only */
+		assert(zmesh_wsc_parse_m1_tlv(w, tlvs.items[k].len, &st->wsc_sess) == ZMESH_OK);
+		for (acd = 0U; acd < 2U; ++acd) {
+			st->fh_cfg.zte_acd = acd != 0U;
+			assert(wsc_m2_per_band(st, al, ruid, hdr.mid, &tlvs) == (acd != 0U));
+		}
+		st->fh_cfg.zte_acd = false;
+		hs = st->wsc_handshakes;
+		tx = st->net.tx_frames;
+		if (idx >= 0) {
+			st->node_ft_pushed[idx] = 1;
+			st->node_ft_mdid[idx] = 0x5A4DU;
+		}
+		handle_rx_wsc_m1(st, al, hdr.mid, &tlvs);
+		free(w);
+		idx = find_node_idx(st, al);
+		assert(idx >= 0);
+		assert(st->wsc_handshakes == hs + 1U);
+		assert(st->net.tx_frames >= tx + 2U);	/* M2 + topology query */
+		/* 5G got its own SSID/key; the 2.4G M2 does not take that back */
+		assert(st->node_wsc_rf[idx] == ZMESH_RF_5G);
+		assert(st->node_ft_pushed[idx] == -1 && st->node_ft_mdid[idx] == 0U);
 	}
-	assert(n == 2U);
+
 	zmesh_wsc_session_clear(enr);
 	free(enr);
-	free(m2);
 	zmeshd_state_free(st);
-	printf("[PASS] M2 for zmesh-agent: one WSC TLV per band with different names\n");
+	printf("[PASS] ZWRT-Mod: table == per-band intent, open 5G keyless, ZTE M2 bookkeeping\n");
 }
 
 int main(void)
@@ -540,7 +589,7 @@ int main(void)
 	test_config(conf_path);
 	test_acd_gate(conf_path);
 	test_m2_multi();
-	test_m2_split();
+	test_mod_per_band(conf_path);
 	(void)unlink(conf_path);
 	(void)snprintf(conf_path, sizeof(conf_path), "%s/enrolled", root);
 	(void)unlink(conf_path);

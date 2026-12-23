@@ -828,12 +828,56 @@ function build_bind_context() {
 	};
 }
 
+function read_fttr_slave_status() {
+	/* Joining a ZWRT FTTR master is automatic (zmesh-agent FTTR adopt): the
+	 * unit is an FTTR slave when its PON port is on and zmesh marks it as
+	 * an FTTR slave or agent (legacy zte_mesh agent role as fallback), and
+	 * joined while the PON port is a port of the LAN bridge. */
+	const c = cursor();
+	c.load('pon');
+	let mesh_slave = false;
+	if (c.load('zmesh') && c.get('zmesh', 'global') != null) {
+		mesh_slave = (c.get('zmesh', 'global', 'fttr_slave') == '1' ||
+			      (c.get('zmesh', 'global', 'enabled') == '1' &&
+			       c.get('zmesh', 'global', 'role') == 'agent'));
+	} else if (c.load('zte_mesh')) {
+		mesh_slave = (c.get('zte_mesh', 'global', 'enabled') == '1' &&
+			      c.get('zte_mesh', 'global', 'role') == 'agent');
+	}
+	/* PON master switch: default on, only an explicit 0/false/no/off/
+	 * disabled is off (same rule as zte-pond.init). */
+	const pon_en = c.get('pon', 'main', 'enabled');
+	const pon_on = (pon_en == null ||
+			!match(trim('' + pon_en), /^(0|false|no|off|disabled)$/i));
+	const en = (pon_on && mesh_slave);
+	const joined = !!access('/sys/class/net/br-lan/brif/pon');
+	/* l2br_gpon_untagged only forces the bridge on; the kernel arms it from
+	 * the OMCI flows otherwise (l2br_gpon_untagged_state "... last=armed"). */
+	const hw_val = read_trim('/sys/module/npu_pon/parameters/l2br_gpon_untagged');
+	const hw_state = read_trim('/sys/module/npu_pon/parameters/l2br_gpon_untagged_state');
+	const hw_active = hw_state ? (index(hw_state, 'last=armed') >= 0) :
+		(hw_val == '1' || hw_val == 'Y' || hw_val == 'y');
+	let fallback_ip = '';
+	if (en || joined) {
+		const r = run_read_cmd("ip -4 -o addr show dev br-lan scope link 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep '^169\\.254\\.' | head -n1");
+		fallback_ip = trim(r.stdout || '');
+	}
+	return {
+		enabled: en,
+		joined: joined,
+		hw_bridge: hw_active,
+		hw_bridge_state: hw_state || '',
+		fallback_ip: fallback_ip
+	};
+}
+
 function build_status_json() {
 	const caps = get_capabilities();
+	const slave = read_fttr_slave_status();
 	if (!access(PONCTL, 'x')) {
 		return {
 			code: 0,
-			stdout: sprintf('%J\n', { schema_version: 2, capabilities: caps }),
+			stdout: sprintf('%J\n', { schema_version: 2, capabilities: caps, fttr_slave: slave }),
 			stderr: ''
 		};
 	}
@@ -868,8 +912,11 @@ function build_status_json() {
 			continue;
 		}
 
-		if (parsed.capabilities == null) {
-			parsed.capabilities = caps;
+		if (parsed.capabilities == null || parsed.fttr_slave == null) {
+			if (parsed.capabilities == null)
+				parsed.capabilities = caps;
+			if (parsed.fttr_slave == null)
+				parsed.fttr_slave = slave;
 			return { code: 0, stdout: sprintf('%J\n', parsed), stderr: '' };
 		}
 		return { code: 0, stdout: `${trimmed}\n`, stderr: '' };
@@ -903,6 +950,11 @@ function build_hw_regs() {
 	const omci_tx = c.get('pon', 'main', 'omci_tx_mode') || '5';
 	const omci_ik = c.get('pon', 'main', 'omci_ik_mode') || '1';
 	const mcast_gem = c.get('pon', 'main', 'mcast_gem') || 'auto';
+	const olt_time = c.get('pon', 'main', 'olt_time') || '1';
+	const mgmt_vlan = c.get('pon', 'main', 'mgmt_vlan') || 'auto';
+	const pon_in_lan = access('/sys/class/net/br-lan/brif/pon') ? '1' : '0';
+	const l2br_untagged = read_trim('/sys/module/npu_pon/parameters/l2br_gpon_untagged_state') ||
+		read_trim('/sys/module/npu_pon/parameters/l2br_gpon_untagged') || 'n/a';
 	const sdt_wan = read_trim(NPU_SDT_PARAM) || 'n/a';
 	const enh_dis = c.get('pon', 'main', 'disable_enhanced_security') || c.get('pon', 'omci', 'disable_enhanced_security') || '0';
 	const enh_mode = c.get('pon', 'main', 'enh_sec_mode') || c.get('pon', 'omci', 'enh_sec_mode') || 'auto';
@@ -912,6 +964,9 @@ function build_hw_regs() {
 	push(lines, `omci_tx_mode : ${omci_tx}`);
 	push(lines, `omci_ik_mode : ${omci_ik}`);
 	push(lines, `mcast_gem    : ${mcast_gem}`);
+	push(lines, `olt_time     : ${olt_time}`);
+	push(lines, `mgmt_vlan    : ${mgmt_vlan}`);
+	push(lines, `pon_in_lan   : ${pon_in_lan} (l2br_gpon_untagged: ${l2br_untagged})`);
 	push(lines, `pon_sdt_wan  : ${sdt_wan}`);
 	push(lines, `enh_sec_dis  : ${enh_dis}`);
 	push(lines, `enh_sec_mode : ${enh_mode}`);

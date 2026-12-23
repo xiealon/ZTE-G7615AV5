@@ -117,12 +117,12 @@ static void enroll(struct zmeshd_state *st, uint8_t n)
 	enrolled_add(st, mac);
 }
 
-static uint8_t g_rf = ZMESH_RENEW_BANDS; /* bands the next Renews must be for */
+static uint8_t g_rf = ZMESH_RF_2G | ZMESH_RF_5G; /* bands the next Renews must be for */
 
 /* One tick at @t; true when it sent Renews (one per band), which must be to agent n */
 static bool tick(struct zmeshd_state *st, uint64_t t, uint8_t n)
 {
-	uint64_t before = st->net.tx_frames + st->net.tx_errors;
+	uint64_t before = st->net.tx_errors;
 	const uint8_t *f = st->net.tx_buf;
 	struct zmesh_tlv_index tlvs;
 	struct zmesh_cmdu_hdr hdr;
@@ -130,9 +130,9 @@ static bool tick(struct zmeshd_state *st, uint64_t t, uint8_t n)
 	uint8_t mac[6];
 
 	renew_tick(st, t);
-	if (st->net.tx_frames + st->net.tx_errors == before)
+	if (st->net.tx_errors == before)
 		return false;
-	assert(st->net.tx_frames + st->net.tx_errors == before + (g_rf == ZMESH_RENEW_BANDS ? 2U : 1U));
+	assert(st->net.tx_errors == before + (g_rf == (ZMESH_RF_2G | ZMESH_RF_5G) ? 2U : 1U));
 	mk_mac(mac, n);
 	assert(memcmp(f, mac, 6U) == 0);
 	assert(memcmp(f + 6, g_ctrl, 6U) == 0);
@@ -143,7 +143,7 @@ static bool tick(struct zmeshd_state *st, uint64_t t, uint8_t n)
 	fb = zmesh_tlv_find(&tlvs, ZMESH_TLV_SUPPORTED_FREQ_BAND);
 	assert(fb && fb->len == 1U);
 	/* 5G goes last */
-	assert(fb->val[0] == ((g_rf & ZMESH_RENEW_5G) != 0U ? ZMESH_1905_BAND_5G :
+	assert(fb->val[0] == ((g_rf & ZMESH_RF_5G) != 0U ? ZMESH_1905_BAND_5G :
 							    ZMESH_1905_BAND_24G));
 	return true;
 }
@@ -291,45 +291,67 @@ static void test_flapping(void)
 	printf("[PASS] Renew again: a flapping node is not asked without end\n");
 }
 
+#define CONF_ACL(acd, mac) \
+	"{\"ssid\": \"Office\", \"passphrase\": \"pass-2g-1234\", " \
+	"\"guest_ssid\": \"Guest\", \"zte_acd\": " acd ", " \
+	"\"acl_mode\": \"deny\", \"acl_macs\": [\"" mac "\"]}"
+
 /* Stock ZTE: one M1 per band, so one band may be missing */
 static void test_zte_bands(void)
 {
 	struct zmeshd_state *st = new_state();
 	uint64_t t = zmesh_mono_ms();
+	char resp[512];
 
 	enroll(st, 0x61U);
 	hear(st, 0x61U, false);
 
 	/* Only 2.4G came: the 5G Renew again, three in all */
 	assert(run(st, &t, 10500U, 0x61U) == 1U);
-	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RENEW_2G, true);
-	assert(st->wsc_handshakes == 1U && st->node_renew[0].bands == ZMESH_RENEW_2G);
-	g_rf = ZMESH_RENEW_5G;
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
+	assert(st->wsc_handshakes == 1U && st->node_renew[0].bands == ZMESH_RF_2G);
+	g_rf = ZMESH_RF_5G;
 	assert(run(st, &t, 7200000U, 0x61U) == 2U);
 
 	/* New names; only 5G came: 2.4G again, both: done */
 	(void)snprintf(st->intent.ssid, sizeof(st->intent.ssid), "Office");
 	renew_profile_loaded(st);
-	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RENEW_5G, true);
-	g_rf = ZMESH_RENEW_2G;
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_5G, true);
+	g_rf = ZMESH_RF_2G;
 	assert(run(st, &t, 10500U, 0x61U) == 1U);
-	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RENEW_2G, true);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
 	assert(run(st, &t, 7200000U, 0x61U) == 0U);
 
-	/* Without zte_acd its M2s carry no Guest: a new one is no reason to ask */
-	g_rf = ZMESH_RENEW_BANDS;
+	/* Its M2s carry Guest with zte_acd only: then a new one is a reason to ask */
+	g_rf = ZMESH_RF_2G | ZMESH_RF_5G;
 	(void)snprintf(st->fh_cfg.guest.ssid, sizeof(st->fh_cfg.guest.ssid), "Guest");
 	renew_profile_loaded(st);
 	assert(run(st, &t, 7200000U, 0x61U) == 0U);
-	/* With it they do, and so is every change of Guest after that */
 	st->fh_cfg.zte_acd = true;
 	renew_profile_loaded(st);
 	assert(run(st, &t, 10500U, 0x61U) == 1U);
-	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RENEW_2G, true);
-	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RENEW_5G, true);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_5G, true);
 	assert(run(st, &t, 7200000U, 0x61U) == 0U);
-	(void)snprintf(st->fh_cfg.guest.ssid, sizeof(st->fh_cfg.guest.ssid), "Visitors");
-	renew_profile_loaded(st);
+
+	/* The ACL list goes out in the ACD replies: a reason only with zte_acd */
+	write_conf(CONF_ACL("false", "02:00:00:00:00:a1"));
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 10500U, 0x61U) == 1U);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_5G, true);
+	write_conf(CONF_ACL("false", "02:00:00:00:00:a2"));
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 7200000U, 0x61U) == 0U);
+	write_conf(CONF_ACL("true", "02:00:00:00:00:a2"));
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 10500U, 0x61U) == 1U);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_5G, true);
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 7200000U, 0x61U) == 0U);
+	write_conf(CONF_ACL("true", "02:00:00:00:00:a3"));
+	rpc_handle_reload(st, resp, sizeof(resp));
 	assert(run(st, &t, 10500U, 0x61U) == 1U);
 	state_done(st);
 
@@ -337,10 +359,10 @@ static void test_zte_bands(void)
 	st = new_state();
 	enroll(st, 0x62U);
 	hear(st, 0x62U, false);
-	send_m1_rf(st, 0x62U, 0x62U, ZMESH_RENEW_2G, false);
+	send_m1_rf(st, 0x62U, 0x62U, ZMESH_RF_2G, false);
 	assert(run(st, &t, 7200000U, 0x62U) == 0U);
 	state_done(st);
-	printf("[PASS] Renew again: stock ZTE per band, Guest\n");
+	printf("[PASS] Renew again: stock ZTE per band, Guest, ACL\n");
 }
 
 static void test_other_agents(void)
@@ -374,9 +396,9 @@ static void test_other_agents(void)
 	}
 	renew_tick(st, t);
 	for (i = 0U; i < 3U; ++i) {
-		before = st->net.tx_frames + st->net.tx_errors;
+		before = st->net.tx_errors;
 		renew_tick(st, t + 10000U + 500U * i);
-		assert(st->net.tx_frames + st->net.tx_errors == before + 2U);
+		assert(st->net.tx_errors == before + 2U);
 		to[st->net.tx_buf[5] - 0x31U]++;
 	}
 	assert(to[0] == 1U && to[1] == 1U && to[2] == 1U);
@@ -406,10 +428,13 @@ static void test_not_asked(void)
 	enroll(st, 0x41U);
 	assert(run(st, &t, 10500U, 0x41U) == 1U);
 
-	/* Role, no socket, a profile nobody has set */
+	/* Role, Mesh off, no socket, a profile nobody has set */
 	st->role = ZMESH_ROLE_AUTO;
 	assert(run(st, &t, 600000U, 0x41U) == 0U);
 	st->role = ZMESH_ROLE_CONTROLLER;
+	st->mgmt_only = true;
+	assert(run(st, &t, 600000U, 0x41U) == 0U);
+	st->mgmt_only = false;
 	st->net.l2_active = false;
 	assert(run(st, &t, 600000U, 0x41U) == 0U);
 	st->net.l2_active = true;
@@ -445,7 +470,182 @@ static void test_not_asked(void)
 	assert(run(st, &t, 10500U, 0x43U) == 1U);
 
 	state_done(st);
-	printf("[PASS] Renew again: gate, pairing, role, other protocols, unbind\n");
+	printf("[PASS] Renew again: gate, pairing, role, Mesh off, other protocols, unbind\n");
+}
+
+/* The untouched profile is an open "ZMesh": no agent may get it */
+static void test_profile_unset(void)
+{
+	struct zmeshd_state *st = new_state();
+	uint64_t t = zmesh_mono_ms(), before;
+	char resp[512];
+
+	(void)snprintf(st->intent.ssid, sizeof(st->intent.ssid), "ZMesh");
+	st->intent.passphrase[0] = '\0';
+	renew_profile_loaded(st);
+	enroll(st, 0x71U);
+	hear(st, 0x71U, true);
+
+	/* The node is known, but its M1 gets no answer */
+	send_m1(st, 0x71U, 0x71U);
+	assert(st->node_count == 1U && st->wsc_handshakes == 0U);
+	assert(st->node_renew[0].bands == 0U);
+	send_m1_rf(st, 0x71U, 0x71U, ZMESH_RF_2G, true);
+	assert(st->wsc_handshakes == 0U);
+	/* A sync sends the two multicast Renews and the FT state, no intent */
+	before = st->net.tx_errors;
+	rpc_handle_sync(st, "{}", resp, sizeof(resp));
+	assert(st->net.tx_errors == before + 3U);
+	assert(run(st, &t, 600000U, 0x71U) == 0U);
+
+	/* A profile is set: asked, and answered from now on */
+	write_conf("{\"ssid\": \"Home\", \"passphrase\": \"pass-2g-1234\"}");
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 10500U, 0x71U) == 1U);
+	send_m1(st, 0x71U, 0x71U);
+	assert(st->wsc_handshakes == 1U && st->node_renew[0].bands == ZMESH_RENEW_BANDS);
+	before = st->net.tx_errors;
+	rpc_handle_sync(st, "{}", resp, sizeof(resp));
+	assert(st->net.tx_errors == before + 4U);
+	state_done(st);
+	printf("[PASS] Untouched profile: no M2, no intent; asked again once it is set\n");
+}
+
+/* A Topology Discovery of another zmeshd that is a controller itself */
+static void hear_ctrl(struct zmeshd_state *st, uint8_t n)
+{
+	struct zmesh_ext_caps_msg caps;
+	uint8_t mac[6], buf[256];
+	size_t len = 0U;
+	bool has_ext = false;
+
+	mk_mac(mac, n);
+	fill_ctrl_ext_caps(st, &caps, &has_ext);
+	assert(has_ext && caps.role == (uint8_t)ZMESH_ROLE_CONTROLLER);
+	assert(zmesh_1905_build_discovery(buf, sizeof(buf), &len, 1U, mac, mac,
+					  &caps) == ZMESH_OK);
+	(void)process_rx_cmdu(st, mac, ZMESH_1905_MCAST_MAC, ZMESH_ETH_P_1905, buf, len, NULL);
+}
+
+/* need_admit of node @idx in the node list */
+static bool waits(struct zmeshd_state *st, size_t idx)
+{
+	static char js[ZMESH_MAX_NODES * 4096U];
+	const char *p = js;
+	size_t i;
+
+	assert(format_nodes_json(st, js, sizeof(js)) > 0U);
+	for (i = 0U; i <= idx; ++i) {
+		p = strstr(p, "\"need_admit\":");
+		assert(p);
+		p += 13;
+	}
+	return strncmp(p, "true", 4U) == 0;
+}
+
+static const char *admit(struct zmeshd_state *st, uint8_t n)
+{
+	static char resp[512];
+	char req[96];
+
+	(void)snprintf(req, sizeof(req),
+		       "{\"al_mac\":\"02:00:00:00:00:%02x\",\"action\":\"admit\"}", (unsigned)n);
+	rpc_handle_node_action(st, req, resp, sizeof(resp));
+	return resp;
+}
+
+/* A node the gate refuses is reported, and let in on request only */
+static void test_admit(void)
+{
+	struct zmeshd_state *st = new_state();
+	uint64_t t = zmesh_mono_ms(), before;
+	char req[96], resp[512];
+	uint8_t mac[6];
+	size_t i;
+
+	hear(st, 0x81U, true);
+	assert(st->node_count == 1U && !waits(st, 0U));
+	send_m1(st, 0x81U, 0x81U);
+	assert(st->wsc_handshakes == 0U && waits(st, 0U));
+	/* Asking for it enrols nobody */
+	assert(st->enrolled_count == 0U);
+
+	/* Not with the gate off, during pairing, offline, or as another role */
+	st->wps_gate = false;
+	assert(!waits(st, 0U));
+	st->wps_gate = true;
+	st->pair_until_ms = zmesh_mono_ms() + 60000U;
+	assert(!waits(st, 0U));
+	st->pair_until_ms = 0ULL;
+	set_online(st, false);
+	assert(!waits(st, 0U) && strstr(admit(st, 0x81U), "\"error\":\"node offline\""));
+	set_online(st, true);
+	st->role = ZMESH_ROLE_AGENT;
+	assert(!waits(st, 0U) && strstr(admit(st, 0x81U), "\"ok\":false"));
+	st->role = ZMESH_ROLE_CONTROLLER;
+	assert(waits(st, 0U));
+
+	/* Another make alike; never TP-Link's own pairing */
+	hear(st, 0x82U, false);
+	assert(st->node_count == 2U && !waits(st, 1U));
+	send_m1(st, 0x82U, 0x82U);
+	assert(waits(st, 1U));
+	(void)snprintf(st->nodes[1].proto_id, sizeof(st->nodes[1].proto_id), "tplink_tpds");
+	assert(!waits(st, 1U) && strstr(admit(st, 0x82U), "\"ok\":false"));
+
+	/* Unbound by the user, and a MAC that is no node */
+	mk_mac(mac, 0x81U);
+	mark_node_unbound(st, mac);
+	assert(!waits(st, 0U) && strstr(admit(st, 0x81U), "\"ok\":false"));
+	clear_node_unbound(st, mac);
+	assert(strstr(admit(st, 0x99U), "\"error\":\"node not found\""));
+	assert(st->enrolled_count == 0U);
+
+	/* Let in: exactly this node, asked at once, again 10 s later, then served */
+	before = st->net.tx_errors;
+	assert(strstr(admit(st, 0x81U), "\"ok\":true"));
+	assert(st->net.tx_errors == before + 2U);
+	assert(memcmp(st->net.tx_buf, mac, 6U) == 0);
+	assert(st->net.tx_buf[14 + 3] == ZMESH_CMDU_AP_AUTOCFG_RENEW);
+	assert(st->enrolled_count == 1U && enrolled_has(st, mac) && !waits(st, 0U));
+	assert(run(st, &t, 10500U, 0x81U) == 1U);
+	send_m1(st, 0x81U, 0x81U);
+	assert(st->wsc_handshakes == 1U);
+	assert(run(st, &t, 3600000U, 0x81U) == 0U);
+
+	/* A second controller announces itself like an agent, but never sends an M1 */
+	hear_ctrl(st, 0x84U);
+	assert(st->node_count == 3U && strcmp(st->nodes[2].proto_id, "zmesh_ext") == 0);
+	assert(!waits(st, 2U));
+
+	/* It is in the file, so it stays after a restart */
+	st->enrolled_count = 0U;
+	enrolled_load(st);
+	assert(st->enrolled_count == 1U && enrolled_has(st, mac));
+
+	/* No room: refused, not silently forgotten */
+	for (i = st->enrolled_count; i < ZMESH_MAX_NODES; ++i) {
+		memset(st->enrolled[i], 0x0E, 6U);
+		st->enrolled[i][5] = (uint8_t)i;
+	}
+	st->enrolled_count = ZMESH_MAX_NODES;
+	hear(st, 0x83U, true);
+	assert(strstr(admit(st, 0x83U), "\"error\":\"enrolment list full\""));
+
+	/* Unbound, seen again after the hold time: its old refusal is forgotten */
+	send_m1(st, 0x83U, 0x83U);
+	assert(waits(st, 3U));
+	mk_mac(mac, 0x83U);
+	(void)snprintf(req, sizeof(req),
+		       "{\"al_mac\":\"02:00:00:00:00:83\",\"action\":\"unbind\"}");
+	rpc_handle_node_action(st, req, resp, sizeof(resp));
+	assert(st->node_count == 3U);
+	clear_node_unbound(st, mac);
+	hear(st, 0x83U, true);
+	assert(st->node_count == 4U && !waits(st, 3U));
+
+	state_done(st);
+	printf("[PASS] Join gate: waiting node reported and let in by the user\n");
 }
 
 int main(void)
@@ -459,6 +659,8 @@ int main(void)
 	test_zte_bands();
 	test_other_agents();
 	test_not_asked();
+	test_profile_unset();
+	test_admit();
 	(void)unlink(g_conf);
 	(void)rmdir(g_dir);
 	printf("test_renew: all passed\n");

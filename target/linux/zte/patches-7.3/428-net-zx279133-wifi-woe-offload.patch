@@ -18,7 +18,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 ---
 --- a/include/linux/if_bridge.h
 +++ b/include/linux/if_bridge.h
-@@ -232,6 +232,8 @@
+@@ -223,6 +223,8 @@
  struct net_device *br_fdb_find_port(const struct net_device *br_dev,
  				    const unsigned char *addr,
  				    __u16 vid);
@@ -27,7 +27,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  void br_fdb_clear_offload(const struct net_device *dev, u16 vid);
  bool br_port_flag_is_set(const struct net_device *dev, unsigned long flag);
  u8 br_port_get_stp_state(const struct net_device *dev);
-@@ -278,6 +280,13 @@
+@@ -267,6 +269,13 @@
  	return NULL;
  }
  
@@ -665,7 +665,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +#endif /* _LINUX_ZTE_WOE_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-wifi.h
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,264 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _ZX279133_WIFI_H
 +#define _ZX279133_WIFI_H
@@ -914,9 +914,6 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +};
 +
 +bool zx279133_wifi_wmm_qos_enabled(void);
-+bool zx279133_wifi_hairpin_cpu_enabled(void);
-+bool zx279133_wifi_hairpin_punt(bool hairpin_mode, bool mc2uc, bool isolated);
-+bool zx279133_wifi_d21_tagged_enabled(void);
 +bool zx279133_wifi_compute_is_wan(struct net_device *dev);
 +void zx279133_wifi_hw_quiesce_locked(struct zx279133_eth *eth);
 +bool zx279133_wifi_sta_present(const struct zx279133_eth *eth,
@@ -935,7 +932,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +#endif /* _ZX279133_WIFI_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-wifi.c
-@@ -0,0 +1,3191 @@
+@@ -0,0 +1,3167 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 / ZX279132 unified WLAN vport & WLTBL hardware offload manager
@@ -2228,10 +2225,6 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +			WRITE_ONCE(slot->mc2uc,
 +				   br_port_flag_is_set(dev,
 +						       BR_MULTICAST_TO_UNICAST));
-+		} else {
-+			WRITE_ONCE(slot->isolate, false);
-+			WRITE_ONCE(slot->hairpin_cpu, false);
-+			WRITE_ONCE(slot->mc2uc, false);
 +		}
 +		if (!was_up && now_up &&
 +		    atomic_inc_return(&zx279133_wifi_static_key_refs) == 1)
@@ -3788,17 +3781,8 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		return;
 +
 +	dev = switchdev_notifier_info_to_dev(&attr->info);
-+	if (!dev)
++	if (!dev || zx279133_mtk_slot_dev_vport(eth, dev, NULL, NULL))
 +		return;
-+
-+	/*
-+	 * mt76 also calls zx279133_wifi_bind_dev() without RTNL. Under this
-+	 * lock a bind cannot store flags it read before this change on top of
-+	 * the new ones, nor add the slot unseen.
-+	 */
-+	mutex_lock(&zx279133_wifi_reg_lock);
-+	if (zx279133_mtk_slot_dev_vport(eth, dev, NULL, NULL))
-+		goto unlock;
 +
 +	if (attr->attr->u.brport_flags.mask & BR_ISOLATED)
 +		(void)zte_wifi_vport_set_isolate(
@@ -3811,15 +3795,8 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		(void)zte_wifi_vport_set_mc2uc(
 +			dev, !!(attr->attr->u.brport_flags.val &
 +				BR_MULTICAST_TO_UNICAST));
-+unlock:
-+	mutex_unlock(&zx279133_wifi_reg_lock);
 +}
 +
-+/*
-+ * On the blocking chain, RTNL held: the bridge sends PORT_BRIDGE_FLAGS only
-+ * there (the atomic chain gets PORT_PRE_BRIDGE_FLAGS and the FDB events), and
-+ * the backends sleep here.
-+ */
 +static int zx279133_wifi_switchdev_event(struct notifier_block *nb,
 +					 unsigned long event, void *ptr)
 +{
@@ -4010,7 +3987,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	struct zx279133_eth *eth = data;
 +	unsigned int i;
 +
-+	unregister_switchdev_blocking_notifier(&eth->wifi_switchdev_nb);
++	unregister_switchdev_notifier(&eth->wifi_switchdev_nb);
 +	unregister_netdevice_notifier(&eth->wifi_netdev_nb);
 +	zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
 +	if (rcu_access_pointer(zx279133_wifi_primary_eth) == eth) {
@@ -4098,19 +4075,22 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		return ret;
 +	}
 +
-+	/*
-+	 * Before the netdev notifier: that one binds the VAPs that already
-+	 * exist, and no flag change may be missed after a bind.
-+	 */
-+	eth->wifi_switchdev_nb.notifier_call = zx279133_wifi_switchdev_event;
-+	ret = register_switchdev_blocking_notifier(&eth->wifi_switchdev_nb);
-+	if (ret)
-+		goto err_rx_hook;
-+
 +	eth->wifi_netdev_nb.notifier_call = zx279133_wifi_netdev_event;
 +	ret = register_netdevice_notifier(&eth->wifi_netdev_nb);
-+	if (ret)
-+		goto err_switchdev;
++	if (ret) {
++		zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
++		RCU_INIT_POINTER(zx279133_wifi_primary_eth, NULL);
++		return ret;
++	}
++
++	eth->wifi_switchdev_nb.notifier_call = zx279133_wifi_switchdev_event;
++	ret = register_switchdev_notifier(&eth->wifi_switchdev_nb);
++	if (ret) {
++		unregister_netdevice_notifier(&eth->wifi_netdev_nb);
++		zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
++		RCU_INIT_POINTER(zx279133_wifi_primary_eth, NULL);
++		return ret;
++	}
 +
 +#ifdef CONFIG_DEBUG_FS
 +	eth->wifi_debugfs = debugfs_create_file(
@@ -4119,13 +4099,6 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +
 +	return devm_add_action_or_reset(eth->dev, zx279133_wifi_cleanup_action,
 +					eth);
-+
-+err_switchdev:
-+	unregister_switchdev_blocking_notifier(&eth->wifi_switchdev_nb);
-+err_rx_hook:
-+	zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
-+	RCU_INIT_POINTER(zx279133_wifi_primary_eth, NULL);
-+	return ret;
 +}
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-woe.c

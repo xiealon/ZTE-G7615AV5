@@ -216,13 +216,116 @@ zmesh_err_t zmesh_ext_put_caps(struct zmesh_cmdu_writer *w,
 	return put_ext_tlv(w, ZMESH_EXT_SUB_CAPS, flags, body, (uint16_t)(7U + blen));
 }
 
+bool zmesh_intent_band_cred(const struct zmesh_intent_ir *in, uint8_t bit,
+			    const char **ssid, const char **passphrase,
+			    uint8_t *akm_mask)
+{
+	const char *s, *p, *fs, *fp;
+	uint8_t a, fa;
+
+	if (!in || !in->split_band)
+		return false;
+	fs = in->ssid;
+	fp = in->passphrase;
+	fa = in->akm_mask;
+	if (bit == ZMESH_RF_5G) {
+		s = in->ssid_5g;
+		p = in->passphrase_5g;
+		a = in->akm_mask_5g;
+	} else if (bit == ZMESH_RF_6G) {
+		s = in->ssid_5gh;
+		p = in->passphrase_5gh;
+		a = in->akm_mask_5gh;
+	} else {
+		return false;
+	}
+	if (!s[0])
+		return false;
+	if (!p[0])
+		p = in->passphrase;
+	if (a == 0U)
+		a = in->akm_mask;
+	/* An open band never inherits the 2.4G passphrase */
+	if ((a & ZMESH_AKM_OPEN) != 0U)
+		p = "";
+	/* Equal to what the band falls back to: nothing of its own */
+	if (bit == ZMESH_RF_6G)
+		(void)zmesh_intent_band_cred(in, ZMESH_RF_5G, &fs, &fp, &fa);
+	if (strcmp(s, fs) == 0 && strcmp(p, fp) == 0 && a == fa)
+		return false;
+	if (ssid)
+		*ssid = s;
+	if (passphrase)
+		*passphrase = p;
+	if (akm_mask)
+		*akm_mask = a;
+	return true;
+}
+
+uint8_t zmesh_intent_band_mask(const struct zmesh_intent_ir *in)
+{
+	uint8_t m = 0U;
+
+	if (zmesh_intent_band_cred(in, ZMESH_RF_5G, NULL, NULL, NULL))
+		m |= ZMESH_RF_5G;
+	if (zmesh_intent_band_cred(in, ZMESH_RF_6G, NULL, NULL, NULL))
+		m |= ZMESH_RF_6G;
+	return m;
+}
+
+void zmesh_intent_for_band(const struct zmesh_intent_ir *in, uint8_t rf_bands,
+			   struct zmesh_intent_ir *out)
+{
+	const char *s = NULL, *p = NULL;
+	uint8_t a = 0U;
+	bool own = false;
+	char ssid[33], pass[65];
+
+	if (!in || !out)
+		return;
+	if (rf_bands != 0U && (rf_bands & ZMESH_RF_2G) == 0U) {
+		/* 5G first; 6G takes its own set, else the 5G one */
+		if ((rf_bands & ZMESH_RF_5G) != 0U)
+			own = zmesh_intent_band_cred(in, ZMESH_RF_5G, &s, &p, &a);
+		if (!own && (rf_bands & ZMESH_RF_6G) != 0U)
+			own = zmesh_intent_band_cred(in, ZMESH_RF_6G, &s, &p, &a) ||
+			      zmesh_intent_band_cred(in, ZMESH_RF_5G, &s, &p, &a);
+	}
+	if (own) {
+		(void)snprintf(ssid, sizeof(ssid), "%s", s);
+		(void)snprintf(pass, sizeof(pass), "%s", p);
+	}
+	if (out != in)
+		*out = *in;
+	if (own) {
+		memcpy(out->ssid, ssid, sizeof(out->ssid));
+		memcpy(out->passphrase, pass, sizeof(out->passphrase));
+		out->akm_mask = a;
+		zmesh_wipe_secret(pass, sizeof(pass));
+	}
+	out->split_band = false;
+	memset(out->ssid_5g, 0, sizeof(out->ssid_5g));
+	zmesh_wipe_secret(out->passphrase_5g, sizeof(out->passphrase_5g));
+	out->akm_mask_5g = 0U;
+	memset(out->ssid_5gh, 0, sizeof(out->ssid_5gh));
+	zmesh_wipe_secret(out->passphrase_5gh, sizeof(out->passphrase_5gh));
+	out->akm_mask_5gh = 0U;
+}
+
+/*
+ * INTENT_DELTA body: tx_id(4) akm ch2g ch5g rflags slen ssid plen psk, then
+ * an optional per-band tail: count, count x {rf_bit akm slen ssid plen psk}.
+ * Older parsers stop after psk and ignore the tail (all bands get ssid).
+ */
 zmesh_err_t zmesh_ext_put_intent(struct zmesh_cmdu_writer *w,
 				 const struct zmesh_intent_ir *intent, uint8_t flags)
 {
-	uint8_t body[12 + 32 + 64];
+	uint8_t body[12 + 32 + 64 + 1 + 2 * (3 + 32 + 64)];
 	size_t slen, plen;
 	uint8_t rflags = 0U;
 	size_t off = 0U;
+	size_t cnt_off;
+	unsigned int b;
 
 	if (!intent)
 		return ZMESH_ERR_INVAL;
@@ -252,6 +355,30 @@ zmesh_err_t zmesh_ext_put_intent(struct zmesh_cmdu_writer *w,
 	if (plen > 0U) {
 		memcpy(body + off, intent->passphrase, plen);
 		off += plen;
+	}
+	if (zmesh_intent_band_mask(intent) != 0U) {
+		cnt_off = off;
+		body[off++] = 0U;
+		for (b = 1U; b <= 2U; ++b) {
+			uint8_t bit = (uint8_t)(1U << b);
+			const char *cssid, *cpass;
+			uint8_t cakm;
+			size_t cs, cp;
+
+			if (!zmesh_intent_band_cred(intent, bit, &cssid, &cpass, &cakm))
+				continue;
+			cs = strnlen(cssid, 32U);
+			cp = strnlen(cpass, 64U);
+			body[off++] = bit;
+			body[off++] = cakm;
+			body[off++] = (uint8_t)cs;
+			memcpy(body + off, cssid, cs);
+			off += cs;
+			body[off++] = (uint8_t)cp;
+			memcpy(body + off, cpass, cp);
+			off += cp;
+			body[cnt_off]++;
+		}
 	}
 	return put_ext_tlv(w, ZMESH_EXT_SUB_INTENT_DELTA, flags, body, (uint16_t)off);
 }
@@ -466,6 +593,46 @@ zmesh_err_t zmesh_ext_parse_intent(const uint8_t *payload, size_t len,
 	if (plen > 0U)
 		memcpy(out->passphrase, payload + off, plen);
 	out->passphrase[plen] = '\0';
+	off += plen;
+
+	/* Optional per-band tail; a malformed tail leaves the 2.4G values alone */
+	if (off < len) {
+		size_t cnt = payload[off++], k;
+
+		for (k = 0U; k < cnt; ++k) {
+			uint8_t bit, akm;
+			size_t cs, cp, idx;
+
+			if (off + 3U > len)
+				break;
+			bit = payload[off];
+			akm = payload[off + 1U];
+			cs = payload[off + 2U];
+			off += 3U;
+			if (cs > 32U || off + cs + 1U > len)
+				break;
+			idx = (bit == ZMESH_RF_5G) ? 1U : ((bit == ZMESH_RF_6G) ? 2U : 0U);
+			cp = payload[off + cs];
+			if (cp > 64U || off + cs + 1U + cp > len)
+				break;
+			if (idx != 0U && cs > 0U) {
+				char *cs_out = (idx == 1U) ? out->ssid_5g : out->ssid_5gh;
+				char *cp_out = (idx == 1U) ? out->passphrase_5g :
+							     out->passphrase_5gh;
+
+				memcpy(cs_out, payload + off, cs);
+				cs_out[cs] = '\0';
+				memcpy(cp_out, payload + off + cs + 1U, cp);
+				cp_out[cp] = '\0';
+				if (idx == 1U)
+					out->akm_mask_5g = akm;
+				else
+					out->akm_mask_5gh = akm;
+				out->split_band = true;
+			}
+			off += cs + 1U + cp;
+		}
+	}
 	return ZMESH_OK;
 }
 
@@ -794,17 +961,14 @@ static void fill_radio_htmode(struct zmesh_radio_ir *r, uint16_t mtype)
 /* Stock ZTE agents put a name of the band in place of the radio's RUID */
 static bool zte_ruid_band(const uint8_t ruid[6], uint8_t *band)
 {
-	if (memcmp(ruid, "MAP24G", 6U) == 0) {
-		*band = 0U;
-		return true;
-	}
-	if (memcmp(ruid, "MAP5GL", 6U) == 0 || memcmp(ruid, "MAP5GH", 6U) == 0) {
-		*band = 1U;
-		return true;
-	}
-	if (memcmp(ruid, "MAP6EG", 6U) == 0) {
-		*band = 2U;
-		return true;
+	static const char names[3][7] = { "MAP24G", "MAP5GL", "MAP6EG" };
+	uint8_t i;
+
+	for (i = 0U; i < 3U; ++i) {
+		if (memcmp(ruid, names[i], 6U) == 0) {
+			*band = i;
+			return true;
+		}
 	}
 	return false;
 }
@@ -833,12 +997,8 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 				uint8_t bi;
 				struct zmesh_radio_ir *r = find_or_add_radio(node, ruid);
 				pos += 7U;
-				if (r) {
-					uint8_t ruid_band = 0U;
+				if (r)
 					r->present = true;
-					if (zte_ruid_band(ruid, &ruid_band))
-						r->band = ruid_band;
-				}
 				for (bi = 0U; bi < nbss && pos + 7U <= t->len; ++bi) {
 					const uint8_t *bssid = t->val + pos;
 					uint8_t slen = t->val[pos + 6U];
@@ -955,11 +1115,8 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 							r = find_or_add_radio(node, imac);
 					}
 					if (r) {
-						uint8_t ruid_band = 0U;
 						r->present = true;
-						if (zte_ruid_band(r->ruid, &ruid_band))
-							r->band = ruid_band;
-						else if (band_known || r->band == 0U)
+						if (band_known || !zte_ruid_band(r->ruid, &r->band))
 							r->band = det_band;
 						if (mlen >= 10U) {
 							if (zmesh_mac_is_zero(r->bssid) &&
@@ -989,12 +1146,8 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 				uint8_t bi;
 				struct zmesh_radio_ir *r = find_or_add_radio(node, ruid);
 				pos += 7U;
-				if (r) {
-					uint8_t ruid_band = 0U;
+				if (r)
 					r->present = true;
-					if (zte_ruid_band(ruid, &ruid_band))
-						r->band = ruid_band;
-				}
 				for (bi = 0U; bi < nbss && pos + 7U <= t->len; ++bi) {
 					const uint8_t *bssid = t->val + pos;
 					uint8_t slen = t->val[pos + 6U];
@@ -1834,6 +1987,56 @@ zmesh_err_t zmesh_wsc_build_m2_multi_cmdu(struct zmesh_wsc_session *sess,
 	if (rc == ZMESH_OK && out_len && *out_len > 1500U)
 		return ZMESH_ERR_NOSPC;
 	return rc;
+}
+
+static bool intent_same_creds(const struct zmesh_intent_ir *a,
+			      const struct zmesh_intent_ir *b)
+{
+	return strcmp(a->ssid, b->ssid) == 0 &&
+	       strcmp(a->passphrase, b->passphrase) == 0 &&
+	       a->akm_mask == b->akm_mask;
+}
+
+size_t zmesh_wsc_m2_plan(const struct zmesh_intent_ir *intent, uint8_t peer_rf,
+			 uint32_t peer_ext_caps,
+			 struct zmesh_intent_ir out[2], uint8_t out_rf[2])
+{
+	static const uint8_t bands[3] = { ZMESH_RF_2G, ZMESH_RF_5G, ZMESH_RF_6G };
+	uint8_t rf = (peer_rf != 0U) ? peer_rf : (ZMESH_RF_2G | ZMESH_RF_5G);
+	struct zmesh_intent_ir cur;
+	size_t n = 0U, i, k;
+
+	out_rf[0] = rf;
+	zmesh_intent_for_band(intent, rf, &out[0]);
+	if (zmesh_intent_band_mask(intent) == 0U || (rf & (uint8_t)(rf - 1U)) == 0U ||
+	    (peer_ext_caps & ZMESH_EXT_CAP_WSC_PER_BAND) == 0U)
+		return 1U;
+	/* One TLV per distinct set of credentials, bands with equal ones share it */
+	for (i = 0U; i < 3U; ++i) {
+		if ((rf & bands[i]) == 0U)
+			continue;
+		zmesh_intent_for_band(intent, bands[i], &cur);
+		for (k = 0U; k < n && !intent_same_creds(&out[k], &cur); ++k)
+			;
+		if (k < n) {
+			out_rf[k] |= bands[i];
+		} else if (n < 2U) {
+			out[n] = cur;
+			out_rf[n++] = bands[i];
+		} else {
+			/*
+			 * 2.4G, 5G and 6G all differ: a third WSC TLV does not
+			 * fit one 1905 frame and agents do not reassemble
+			 * fragments. 6G goes with the 5G TLV, so an own 6G SSID
+			 * reaches such an agent's 6G radio only through a 6G-only
+			 * or 5G+6G M1 (marked per band by the caller).
+			 */
+			out_rf[1] |= bands[i];
+		}
+	}
+	zmesh_wipe_secret(&cur, sizeof(cur));
+	/* RF Bands with none of 2.4G/5G/6G: the single TLV set up above */
+	return (n != 0U) ? n : 1U;
 }
 
 zmesh_err_t zmesh_wsc_parse_m2_tlv(struct zmesh_wsc_session *sess,

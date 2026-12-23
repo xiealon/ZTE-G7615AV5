@@ -25,6 +25,96 @@ const LED_NETDEV_MODES = [
 
 const _port_max_spd = {};
 
+/*
+ * ZTE WOE (Wi-Fi offload engine) in the patched mt76: zte_woe_en is a
+ * read-only module parameter read once at probe, so the switch is kept as a
+ * module option in the kmod's modules.d file and applies on the next boot.
+ * A marker records that we wrote zte_woe_en=0; a hand-written one has no
+ * marker and is never removed here.
+ */
+const WOE_MODS = [ 'mt7915e', 'mt7996e' ];
+const WOE_OWNER_PREFIX = '/etc/zmesh-woe-off.';
+
+/* null: no modules.d entry; true/false: zte_woe_en on the next load */
+function woe_configured(mod) {
+	const cur = readfile(`/etc/modules.d/${mod}`);
+	if (cur == null)
+		return null;
+	for (let l in split(cur, '\n')) {
+		const t = split(trim(l), /[ \t]+/);
+		if (t[0] != mod)
+			continue;
+		for (let i = 1; i < length(t); i++) {
+			const m = match(t[i], /^zte_woe_en=(.*)$/);
+			if (m)
+				return !(m[1] in [ '0', 'N', 'n' ]);
+		}
+		return true;
+	}
+	return null;
+}
+
+function woe_status() {
+	for (let mod in WOE_MODS) {
+		const v = readfile(`/sys/module/${mod}/parameters/zte_woe_en`);
+		if (v == null)
+			continue;
+		const active = (trim(v) in [ 'Y', '1' ]);
+		const conf = woe_configured(mod);
+		return {
+			supported: true,
+			module: mod,
+			active: active,
+			configured: (conf == null) ? active : conf,
+			reboot_required: (conf != null && conf != active),
+			manual_off: (conf === false && !access(WOE_OWNER_PREFIX + mod))
+		};
+	}
+	return { supported: false, active: false, configured: false,
+		 reboot_required: false, manual_off: false };
+}
+
+function woe_apply(enable) {
+	for (let mod in WOE_MODS) {
+		const conf_path = `/etc/modules.d/${mod}`;
+		const owner = WOE_OWNER_PREFIX + mod;
+		if (!access(`/sys/module/${mod}/parameters/zte_woe_en`))
+			continue;
+		const cur = readfile(conf_path);
+		if (cur == null)
+			continue;
+		const conf = woe_configured(mod);
+		const owned = !!access(owner);
+		/* Only undo our own zte_woe_en=0; leave an existing "off" alone */
+		if (enable ? !owned : (conf === false))
+			continue;
+		const out = [];
+		let found = false;
+		for (let l in split(cur, '\n')) {
+			const t = split(trim(l), /[ \t]+/);
+			if (t[0] != mod) {
+				push(out, l);
+				continue;
+			}
+			found = true;
+			/* Keep other options; the driver default is WOE on */
+			const keep = filter(t, (x) => length(x) && !match(x, /^zte_woe_en=/));
+			if (!enable)
+				push(keep, 'zte_woe_en=0');
+			push(out, join(' ', keep));
+		}
+		if (!found)
+			continue;
+		const next = join('\n', out);
+		if (next != cur)
+			writefile(conf_path, next);
+		if (enable)
+			unlink(owner);
+		else
+			writefile(owner, `luci-app-zmesh wrote zte_woe_en=0 in ${conf_path}\n`);
+	}
+}
+
 const VALID_ARCH_MODES = [
 	'zmesh_hybrid',
 	'zwrt_hybrid',
@@ -255,6 +345,14 @@ function mesh_cfg_enabled() {
 	return (uci.get('zmesh', 'global', 'enabled') == '1');
 }
 
+/*
+ * An FTTR unbind (zmesh-agent --fttr-unbind) sets user_disabled=1 so the
+ * slave is not re-adopted at once; so does switching Mesh off on an agent
+ * (save_quick). Only a deliberate action on this unit lifts it: switching
+ * Mesh from off to on in quick setup, saving it there with Mesh on as an
+ * agent (save_quick), or the explicit rejoin method. A save with Mesh already
+ * on as a controller, opening a pairing window and the WPS button do not.
+ */
 function is_fttr_slave_local(uci_z) {
 	const cdir = getenv('ZMESH_UCI_CONFDIR');
 	const uci = uci_z || (cdir ? cursor(cdir) : cursor());
@@ -277,9 +375,14 @@ function user_disabled_set(uci_z) {
 	if (uci.get('zmesh', 'global', 'user_disabled') == '1')
 		return true;
 	const zu = cdir ? cursor(cdir) : cursor();
-	return zu.load('zte_mesh') && zu.get('zte_mesh', 'global', 'user_disabled') == '1';
+	return !!(zu.load('zte_mesh') && zu.get('zte_mesh', 'global', 'user_disabled') == '1');
 }
 
+/*
+ * Drop the flag from zmesh and the legacy zte_mesh config (the agent falls
+ * back to zte_mesh). With a caller's cursor the zmesh change is left for the
+ * caller to commit.
+ */
 function clear_user_disabled(uci_z) {
 	const cdir = getenv('ZMESH_UCI_CONFDIR');
 	const uci = uci_z || (cdir ? cursor(cdir) : cursor());
@@ -297,50 +400,30 @@ function clear_user_disabled(uci_z) {
 	}
 }
 
-function woe_status() {
-	const ppath = '/sys/module/mt7915e/parameters/zte_woe_en';
-	const supported = access(ppath);
-	if (!supported)
-		return { supported: false, active: false, configured: false, reboot_required: false };
-	const raw = trim('' + (readfile(ppath) || '1'));
-	const active = (raw != '0' && lc(raw) != 'n' && lc(raw) != 'false');
-	const mconf = '' + (readfile('/etc/modules.d/mt7915e') || '');
-	const configured = !match(mconf, /zte_woe_en\s*=\s*0\b/);
-	return {
-		supported: true,
-		active: active,
-		configured: configured,
-		reboot_required: (active != configured)
-	};
+/* Make the resident zmesh-agent evaluate FTTR adoption now (as 30-zmesh-agent) */
+function kick_zmesh_agent() {
+	system('for p in $(pidof zmesh-agent 2>/dev/null); do kill -USR1 "$p" 2>/dev/null; done');
 }
 
-function woe_apply(want_on) {
-	if (getenv('ZMESH_DRY_RUN') == '1')
-		return woe_status();
-	const st = woe_status();
-	if (!st.supported)
-		return st;
-	const mpath = '/etc/modules.d/mt7915e';
-	const cur = '' + (readfile(mpath) || 'mt7915e\n');
-	const lines = split(cur, '\n');
-	const out = [];
-	let seen = false;
-	for (let ln in lines) {
-		const t = trim(ln);
-		if (match(t, /^mt7915e(\s|$)/)) {
-			if (!seen) {
-				let cleaned = replace(t, /\s*zte_woe_en=\S+/g, '');
-				push(out, want_on ? cleaned : `${cleaned} zte_woe_en=0`);
-				seen = true;
-			}
-		} else if (length(t) > 0) {
-			push(out, ln);
-		}
-	}
-	if (!seen)
-		push(out, want_on ? 'mt7915e' : 'mt7915e zte_woe_en=0');
-	writefile(mpath, join('\n', out) + '\n');
-	return woe_status();
+/*
+ * After user_disabled was lifted: zmesh-agent.init does not start the agent
+ * while it is set, and zmeshd.init stops it on a controller. The kick is for
+ * one still running and comes first: SIGUSR1 would end a process that has not
+ * installed its handler yet.
+ */
+function resume_zmesh_agent() {
+	kick_zmesh_agent();
+	system('/etc/init.d/zmesh-agent start >/dev/null 2>&1');
+}
+
+/*
+ * Saved as an agent with nothing to lift: zmeshd.init stopped zmesh-agent if
+ * this unit was a controller, and nothing else starts it before a reboot. A
+ * running one is left alone: the start would roll back an adoption that waits
+ * for its confirmation (recover_pending_net_adopt).
+ */
+function ensure_zmesh_agent() {
+	system('pidof zmesh-agent >/dev/null 2>&1 || /etc/init.d/zmesh-agent start >/dev/null 2>&1');
 }
 
 function call_ctl(args) {
@@ -380,7 +463,7 @@ function call_ctl(args) {
  * RoomPON (stock ZTE FTTR slaves) in the zte_oem module: zmesh.mod.call
  * through zmesh-ctl. Ops that wait for the slave answer with a ticket at
  * once; the page fetches the answer with roompon_result (no rpcd wait).
- * Answers are as the slave sent them.
+ * Answers are as the slave sent them (no masking, as the ubus object did).
  */
 const RP_DIR = '/var/run/zmesh/rp/';
 /* installed with zmeshd when RoomPON is built into the zte_oem module */
@@ -392,17 +475,8 @@ const RP_CALL_OPS = {
 	set_radio: true, reboot: true, upgrade: true, wanled: true, resync: true,
 	forget: true
 };
-/* reset (factory reset) and push (raw frames) are zmesh-ctl only */
-
-/* built in and switched on: same test as roompon_enabled in zmeshd.init */
-function roompon_enabled() {
-	if (!access(RP_MARK))
-		return false;
-	const c = cursor();
-	c.load('zmesh');
-	return c.get('zmesh', 'roompon') == 'roompon' &&
-	       !((c.get('zmesh', 'roompon', 'enabled') || '0') in [ '0', 'off', 'false', 'no', 'disabled' ]);
-}
+/* reset (factory reset) and push (raw frames) stay zmesh-ctl only, as they
+ * were ubus only: the former page's ACL did not list them */
 
 function roompon_ctl(params) {
 	const r = call_ctl([ 'mod-call', 'zte_oem', sprintf('%J', params) ]);
@@ -437,14 +511,20 @@ function sync_local_wifi(force) {
 		system(force ? '/usr/libexec/zmesh/sync-local-wifi --force >/dev/null 2>&1' : '/usr/libexec/zmesh/sync-local-wifi >/dev/null 2>&1');
 }
 
+/* Default per-band Wi-Fi names on the local APs (unbind), then reload Wi-Fi */
+function wifi_default_names() {
+	system('W=/usr/libexec/zmesh/wifi-default-names; [ -x "$W" ] || exit 0; "$W" >/dev/null 2>&1; /sbin/wifi reload >/dev/null 2>&1 &');
+}
+
 function ensure_zmeshd(want_en, wait_ready, sync_ssid) {
 	if (!want_en) {
 		/*
-		 * With RoomPON on zmeshd stays enabled, and its init runs it for
-		 * RoomPON alone (--mgmt-only), or not at all while this unit is
-		 * no FTTR master.
+		 * RoomPON built in: zmeshd stays enabled and zmeshd.init decides
+		 * (Mesh off: --mgmt-only when RoomPON is wanted, else no
+		 * instance). A disabled init would keep RoomPON down once the
+		 * FTTR master is switched on later, also across sysupgrade.
 		 */
-		if (roompon_enabled())
+		if (access(RP_MARK))
 			system('/etc/init.d/zmeshd enable >/dev/null 2>&1; /etc/init.d/zmeshd restart >/dev/null 2>&1');
 		else
 			system('/etc/init.d/zmeshd disable >/dev/null 2>&1; /etc/init.d/zmeshd stop >/dev/null 2>&1');
@@ -500,6 +580,37 @@ function ensure_zmeshd(want_en, wait_ready, sync_ssid) {
 			call_ctl([ 'sync' ]);
 	}
 	return ready;
+}
+
+/*
+ * The local FTTR unbind leaves an agent as a standalone controller
+ * (role=controller, onboard_state=standalone) and records unbound_role=agent.
+ * Lifting the unbind (rejoin, Mesh off->on) must make it an agent again, or
+ * zmesh-agent keeps yielding to the "local controller" and zero-touch
+ * adoption never runs. Units unbound before unbound_role existed: Lite
+ * edition only (a Full unit may be the user's main router).
+ */
+function unbound_as_agent() {
+	const c = cursor();
+	c.load('zmesh');
+	const r = c.get('zmesh', 'global', 'unbound_role');
+	if (r != null)
+		return r == 'agent';
+	const ed = c.get('zmesh', 'global', 'edition_applied') || c.get('zmesh', 'global', 'edition');
+	return ed == 'lite' && c.get('zmesh', 'global', 'role') == 'controller';
+}
+
+/* Back to agent after an unbind; zmeshd restarted as agent (or left off) */
+function restore_agent_role() {
+	const c = cursor();
+	c.load('zmesh');
+	c.set('zmesh', 'global', 'role', 'agent');
+	c.set('zmesh', 'global', 'onboard_state', 'unconfigured');
+	c.delete('zmesh', 'global', 'controller_id');
+	c.delete('zmesh', 'global', 'unbound_role');
+	c.commit('zmesh');
+	if (c.get('zmesh', 'global', 'enabled') == '1')
+		ensure_zmeshd(true, false, null);
 }
 
 function zmesh_call_ready(args) {
@@ -640,6 +751,211 @@ function read_dhcp_arp_maps() {
 	}
 
 	return { ip_by_mac, host_by_mac, arp_alive };
+}
+
+/*
+ * Web address of the FTTR slaves of a zte-fttrd master.
+ *
+ * zmeshd may not know a slave (not running, or the slave has not joined
+ * yet); the OMCI row then has only the ONU data of zte.fttr status. A ZWRT
+ * slave reports its PON MAC (mgmt_mac); its br-lan defaults to LA(PON MAC +
+ * 8) (zte-pon-tools 12-zte-pon-mac) and its LAN DHCP client-id is the
+ * DUID-LL of the PON MAC (13_zte-dhcp-duid-ll). Order: LAN address by that
+ * br-lan MAC (lease, then ARP), LAN lease by client-id, then the lease in the
+ * management VLAN when the LAN can reach it (as luci.zte_fttr does). A stock slave: the one LAN
+ * lease behind that ONU whose hostname holds the model.
+ */
+const FTTR_FDB_PATH = '/sys/kernel/debug/zx279133-fttr-fdb';
+const FTTR_FDB_FRESH_AGE = 300;
+const FTTR_FDB_MAX_AGE = 43200;
+
+/* Dotted quad -> integer, or null */
+function fttr_ip4(s) {
+	const m = match('' + (s ?? ''), /^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$/);
+	if (!m)
+		return null;
+	let n = 0;
+	for (let i = 1; i <= 4; i++) {
+		if (+m[i] > 255)
+			return null;
+		n = n * 256 + +m[i];
+	}
+	return n;
+}
+
+/* macaddr_setbit_la(macaddr_add(mac, n)), lower case; '' if mac is invalid */
+function fttr_mac_la_add(mac, n) {
+	if (!valid_mac(mac))
+		return '';
+	const b = map(split(lc(mac), ':'), (x) => hex(x));
+	const nic = (((b[3] << 16) | (b[4] << 8) | b[5]) + n) & 0xffffff;
+	return sprintf('%02x:%02x:%02x:%02x:%02x:%02x', b[0] | 0x02, b[1], b[2],
+		(nic >> 16) & 0xff, (nic >> 8) & 0xff, nic & 0xff);
+}
+
+/* Management VLAN of zte-fttrd (zte_fttr.mgmt, same defaults as luci.zte_fttr) */
+function fttr_mgmt_net(uci) {
+	uci.load('zte_fttr');
+	const m = uci.get_all('zte_fttr', 'mgmt') || {};
+	const ipn = fttr_ip4(m.ipaddr) ?? fttr_ip4('172.31.254.1');
+	let maskn = fttr_ip4(m.netmask);
+	let len = 0;
+	if (maskn != null)
+		while (len < 32 && (maskn & (0x80000000 >> len)) != 0)
+			len++;
+	if (maskn == null || len == 0 || (((0xffffffff << (32 - len)) & 0xffffffff) != maskn))
+		maskn = fttr_ip4('255.255.255.0');
+	return {
+		reachable: m.enabled == '1' && m.lan_access != '0',
+		net: ipn & maskn,
+		mask: maskn
+	};
+}
+
+/* Leases (with client-id), ARP and the FTTR FDB, for fttr_onu_web() */
+function fttr_read_web_maps() {
+	const leases = [];
+	for (let line in split(readfile('/tmp/dhcp.leases') || '', '\n')) {
+		const c = split(trim(line), /[ \t]+/);
+		if (length(c) < 4 || !valid_mac(c[1]) || fttr_ip4(c[2]) == null)
+			continue;
+		push(leases, {
+			ip: c[2], ipn: fttr_ip4(c[2]), mac: lc(c[1]),
+			host: (c[3] == '*') ? '' : c[3],
+			cid: lc(c[4] ?? '')
+		});
+	}
+	const arp = [];
+	let first = true;
+	for (let line in split(readfile('/proc/net/arp') || '', '\n')) {
+		if (first) {
+			first = false;
+			continue;
+		}
+		const c = split(trim(line), /[ \t]+/);
+		if (length(c) >= 4 && c[2] != '0x0' && valid_mac(c[3]) && fttr_ip4(c[0]) != null)
+			push(arp, { ip: c[0], ipn: fttr_ip4(c[0]), mac: lc(c[3]) });
+	}
+	const fdb_text = readfile(FTTR_FDB_PATH);
+	let fdb = null;
+	if (fdb_text != null) {
+		fdb = [];
+		for (let line in split(fdb_text, '\n')) {
+			const m = match(trim(line), /^([0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5})[ \t]+vid=([0-9]+)[ \t]+gem=0x([0-9a-fA-F]{1,4})[ \t]+onu=([0-9]+)([ \t]+age=([0-9]+))?([ \t]|$)/);
+			if (!m)
+				continue;
+			const age = (m[7] != null) ? +m[7] : 0;
+			if (age <= FTTR_FDB_MAX_AGE)
+				push(fdb, { mac: lc(m[1]), vid: +m[3], gem: hex(m[4]), onu: +m[5], age: age });
+		}
+	}
+	return { leases, arp, fdb };
+}
+
+/* Model names to look for in a stock slave's hostname */
+function fttr_model_keys(model) {
+	const keys = [];
+	const m = trim('' + (model ?? ''));
+	if (!length(m) || m == 'ZTE-FTTR-ONU')
+		return keys;
+	const whole = replace(lc(m), /[^0-9a-z]/g, '');
+	if (length(whole) >= 4)
+		push(keys, whole);
+	const words = filter(split(m, /[^0-9A-Za-z]+/), (w) => length(w));
+	const last = lc(words[length(words) - 1] ?? '');
+	if (length(words) > 1 && length(last) >= 4 && !(last in keys))
+		push(keys, last);
+	return keys;
+}
+
+/*
+ * { ip, path, source, zwrt, lan_mac } for one zte.fttr ONU; ip '' if none.
+ * source: lan (by the br-lan MAC), lan-duid (by client-id), mgmt, stock-lan.
+ */
+function fttr_onu_web(o, maps, mg) {
+	const res = { ip: '', path: '/', source: '', zwrt: false, lan_mac: '' };
+	if (type(o) != 'object')
+		return res;
+	const in_mgmt = (ipn) => (ipn & mg.mask) == mg.net;
+	const onu_id = (type(o.onu_id) == 'int') ? o.onu_id : -1;
+	const data_gem = (type(o.data_gem) == 'int') ? o.data_gem : 0;
+	let behind = null;
+	if (maps.fdb != null) {
+		behind = {};
+		for (let e in maps.fdb)
+			if (e.vid == 0 && ((onu_id >= 0 && e.onu == onu_id) || (data_gem > 0 && e.gem == data_gem)))
+				if (behind[e.mac] == null || e.age < behind[e.mac])
+					behind[e.mac] = e.age;
+	}
+
+	if (o.zwrt === true || o.zwrt === 1) {
+		res.zwrt = true;
+		res.path = '/cgi-bin/luci/';
+		const pmac = valid_mac(o.mgmt_mac) ? lc(o.mgmt_mac) : '';
+		if (!length(pmac))
+			return res;
+		/* br-lan at its default MAC (exact, so no FDB check: it may be
+		 * learned on a copper port or have aged out of the FTTR FDB)
+		 */
+		const brmac = fttr_mac_la_add(pmac, 8);
+		for (let l in maps.leases)
+			if (l.mac == brmac && !in_mgmt(l.ipn)) {
+				res.ip = l.ip; res.source = 'lan'; res.lan_mac = brmac;
+				return res;
+			}
+		for (let a in maps.arp)
+			if (a.mac == brmac && !in_mgmt(a.ipn)) {
+				res.ip = a.ip; res.source = 'lan'; res.lan_mac = brmac;
+				return res;
+			}
+		/* br-lan MAC changed: the LAN lease carries the PON MAC in its
+		 * DUID-LL (00:03:00:01:<mac>) or DUID-LLT (00:01:00:01:<time>:<mac>)
+		 */
+		for (let l in maps.leases) {
+			if (in_mgmt(l.ipn))
+				continue;
+			const m = match(':' + l.cid, /:00:(03:00:01|01:00:01(:[0-9a-f]{2}){4}):([0-9a-f]{2}(:[0-9a-f]{2}){5})$/);
+			if (m && m[3] == pmac) {
+				res.ip = l.ip; res.source = 'lan-duid'; res.lan_mac = l.mac;
+				return res;
+			}
+		}
+		/* Management VLAN, only if a LAN browser can reach it */
+		const st = o.mgmt_state;
+		if (mg.reachable && (st == null || st == 'provisioned' || st == 'probing'))
+			for (let l in maps.leases)
+				if (l.mac == pmac && in_mgmt(l.ipn)) {
+					res.ip = l.ip; res.source = 'mgmt';
+					return res;
+				}
+		return res;
+	}
+
+	/* Stock slave: one LAN lease behind the ONU whose hostname holds the model */
+	if (behind == null)
+		return res;
+	const keys = fttr_model_keys(o.model);
+	if (!length(keys))
+		return res;
+	const hits = [];
+	const seen = {};
+	for (let l in maps.leases) {
+		if (behind[l.mac] == null || seen[l.mac] || in_mgmt(l.ipn))
+			continue;
+		seen[l.mac] = true;
+		const h = replace(lc(l.host), /[^0-9a-z]/g, '');
+		for (let k in keys)
+			if (length(h) && index(h, k) >= 0) {
+				push(hits, { ip: l.ip, mac: l.mac, age: behind[l.mac] });
+				break;
+			}
+	}
+	const fresh = filter(hits, (h) => h.age <= FTTR_FDB_FRESH_AGE);
+	const pick = (length(fresh) == 1) ? fresh[0] : ((!length(fresh) && length(hits) == 1) ? hits[0] : null);
+	if (pick) {
+		res.ip = pick.ip; res.source = 'stock-lan'; res.lan_mac = pick.mac;
+	}
+	return res;
 }
 
 function read_bridge_fdb(bridge) {
@@ -1889,6 +2205,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			blocked: false,
 			encrypted_ready: !!r.encrypted_ready,
 			need_re_pair: !!r.need_re_pair,
+			need_admit: !!r.need_admit,
 			tx_status: r.tx_status || (is_online_node ? 'synced' : 'offline'),
 			ssh_managed: !!r.ssh_managed,
 			backhaul_type: item.norm_bh,
@@ -1922,6 +2239,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			const mesh_by_sn = {};
 			const mesh_by_mac = {};
 			const merged_ids = {};
+			const fttr_maps = fttr_read_web_maps();
+			const fttr_mg = fttr_mgmt_net(uci);
 			for (let mn in nodes) {
 				if (mn.node_id == ctrl_mac)
 					continue;
@@ -1937,9 +2256,15 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					mesh_by_mac[am_lc] = mn;
 			}
 			const pending_onus = [];
-			const apply_fttr_match = function(matched, o, sn_clean, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports) {
+			const apply_fttr_match = function(matched, o, sn_clean, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports, web) {
 				merged_ids[matched.node_id] = true;
 				matched.fttr_merged = true;
+				/* An address the agent reported (or its al_mac lease) wins */
+				matched.fttr_zwrt = !!web.zwrt || matched.proto == 'zmesh-ext';
+				if (!length(matched.ip || '') && length(web.ip)) {
+					matched.ip = web.ip;
+					matched.ip_source = web.source;
+				}
 				matched.fttr_sn = sn_clean;
 				matched.fttr_onu_id = o.onu_id;
 				matched.fttr_state = o.state || (is_on ? 'ONLINE' : 'OFFLINE');
@@ -2046,13 +2371,18 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					return out_ports;
 				};
 
+				const web = fttr_onu_web(o, fttr_maps, fttr_mg);
 				const omac_lc = lc(trim('' + (o.mac || '')));
-				const matched = mesh_by_sn[sn_lc] || (length(omac_lc) >= 12 ? mesh_by_mac[omac_lc] : null) || null;
+				/* A ZWRT slave's agent uses its br-lan MAC as AL MAC */
+				const brmac = (o.zwrt === true || o.zwrt === 1) ? fttr_mac_la_add(o.mgmt_mac, 8) : '';
+				const matched = mesh_by_sn[sn_lc] || (length(omac_lc) >= 12 ? mesh_by_mac[omac_lc] : null) ||
+					(length(web.lan_mac) ? mesh_by_mac[web.lan_mac] : null) ||
+					(length(brmac) ? mesh_by_mac[brmac] : null) || null;
 				if (matched && !merged_ids[matched.node_id]) {
-					apply_fttr_match(matched, o, sn_clean, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports);
+					apply_fttr_match(matched, o, sn_clean, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports, web);
 				} else if (!matched) {
 					push(pending_onus, {
-						o, sn_clean, sn_lc, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports
+						o, sn_clean, sn_lc, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports, web
 					});
 				}
 			}
@@ -2067,7 +2397,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			for (let po in pending_onus) {
 				if (po.is_on && fb_idx < length(unmatched_fttr_nodes)) {
 					const matched = unmatched_fttr_nodes[fb_idx++];
-					apply_fttr_match(matched, po.o, po.sn_clean, po.is_on, po.onu_rx, po.onu_tx, po.olt_rx, po.health, po.raw_unis, po.build_fttr_ports);
+					apply_fttr_match(matched, po.o, po.sn_clean, po.is_on, po.onu_rx, po.onu_tx, po.olt_rx, po.health, po.raw_unis, po.build_fttr_ports, po.web);
 					continue;
 				}
 				const o = po.o;
@@ -2086,7 +2416,10 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					hostname: o.alias || `FTTR-ONU-${o.onu_id || 1}`,
 					name: o.alias || `FTTR-ONU-${o.onu_id || 1}`,
 					alias: o.alias || `FTTR-ONU-${o.onu_id || 1}`,
-					ip: '',
+					ip: po.web.ip,
+					ip_source: po.web.source,
+					fttr_zwrt: po.web.zwrt,
+					lan_mac: po.web.lan_mac,
 					hops: 1,
 					online: is_on,
 					blocked: !!o.blocked,
@@ -2393,6 +2726,7 @@ const methods = {
 
 			return {
 				enabled: cfg_en,
+				fttr_unbound: user_disabled_set(uci),
 				service_running: st_r.daemon_online,
 				role: topo.local_role || canonical_role(live.role || g.role || 'controller'),
 				role_cfg: canonical_role(g.role || 'controller'),
@@ -2422,7 +2756,7 @@ const methods = {
 				ssid: ssid_base,
 				ssid_5g: g.ssid_5g || (ssid_base + sfx),
 				ssid_5gh: g.ssid_5gh || '',
-				smart_connect: g.smart_connect != '0',
+				smart_connect: g.smart_connect == '1',
 				essid_suffix: sfx,
 				mlo_enable: g.mlo_enable != '0',
 				wifi5_compat: g.wifi5_compat == '1',
@@ -2594,6 +2928,7 @@ const methods = {
 				role: canonical_role(g.role || 'controller'),
 				onboard_state: g.onboard_state || (g.enabled == '1' ? 'standalone' : 'unconfigured'),
 				blind_plug_wan: g.blind_plug_wan != '0',
+				fttr_cascade: g.fttr_cascade == '1',
 				oem_direct_pair: g.oem_direct_pair != '0',
 				fttr_cascade: g.fttr_cascade == '1',
 				wps_gate_1905: g.wps_gate_1905 != '0',
@@ -2607,7 +2942,7 @@ const methods = {
 				key_5gh: (g.key_5gh != null) ? ('' + g.key_5gh) : ((g.key_5g != null) ? ('' + g.key_5g) : key_val),
 				encryption_5gh: g.encryption_5gh || g.encryption_5g || enc_base,
 				hidden: g.hidden == '1',
-				smart_connect: g.smart_connect != '0',
+				smart_connect: g.smart_connect == '1',
 				essid_suffix: sfx,
 				mlo_enable: g.mlo_enable != '0',
 				wifi5_compat: g.wifi5_compat == '1',
@@ -2826,8 +3161,8 @@ const methods = {
 			const p = (type(req.args?.payload) == 'object') ? req.args.payload : {};
 			const want_en = !!p.enabled;
 			const arch = (p.arch_mode in VALID_ARCH_MODES) ? p.arch_mode : 'zmesh_hybrid';
-			const role = canonical_role(p.role || 'controller');
-			const sc = (p.smart_connect != null) ? !!p.smart_connect : true;
+			let role = canonical_role(p.role || 'controller');
+			const sc = (p.smart_connect != null) ? !!p.smart_connect : false;
 			const sfx = (p.essid_suffix != null && length(trim('' + p.essid_suffix)) > 0)
 				? trim('' + p.essid_suffix) : '-5G';
 
@@ -2842,8 +3177,9 @@ const methods = {
 				return { ok: false, error: (sc ? '主 Wi-Fi 密码' : '2.4G Wi-Fi 密码') + '长度需为 8..63 个字符' };
 
 			let ssid_5g = clean_text(p.ssid_5g, 0);
+			/* Same cut as zmeshd / sync-local-wifi: no split UTF-8 character */
 			if (!length(ssid_5g))
-				ssid_5g = substr(ssid, 0, 32 - length(sfx)) + sfx;
+				ssid_5g = ((length(sfx) < 32) ? clean_text(ssid, 32 - length(sfx)) : '') + sfx;
 			const enc_5g = (p.encryption_5g in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? p.encryption_5g : enc;
 			const key_5g = (p.key_5g != null) ? ('' + p.key_5g) : key;
 
@@ -2864,6 +3200,16 @@ const methods = {
 					if (enc_5gh != 'none' && (want_en || length(key_5gh) > 0) && (length(key_5gh) < 8 || length(key_5gh) > 63))
 						return { ok: false, error: '5G-High 高频段 Wi-Fi 密码长度需为 8..63 个字符' };
 				}
+			} else {
+				/*
+				 * Unified: the 5G values are stored all the same and take
+				 * effect once unification is off; a short key there would
+				 * leave that band open (or Mesh stopped), so not stored
+				 */
+				if (enc_5g != 'none' && length(key_5g) > 0 && (length(key_5g) < 8 || length(key_5g) > 63))
+					return { ok: false, error: '5G Wi-Fi 密码长度需为 8..63 个字符' };
+				if (length(ssid_5gh) > 0 && enc_5gh != 'none' && length(key_5gh) > 0 && (length(key_5gh) < 8 || length(key_5gh) > 63))
+					return { ok: false, error: '5G-High 高频段 Wi-Fi 密码长度需为 8..63 个字符' };
 			}
 
 			const guest_en = !!p.guest_enabled;
@@ -2922,20 +3268,33 @@ const methods = {
 
 			const uci = cursor();
 			uci.load('zmesh');
-			const was_en = (uci.get('zmesh', 'global', 'enabled') == '1');
 			if (!uci.get('zmesh', 'global'))
 				uci.set('zmesh', 'global', 'zmesh');
 
+			const was_en = (uci.get('zmesh', 'global', 'enabled') == '1');
+			/*
+			 * Off->on on an unbound agent is a rejoin: agent again whatever
+			 * role the form still shows (the unbind wrote controller); a
+			 * later save with Mesh on keeps the chosen role
+			 */
+			const rejoin = want_en && !was_en && user_disabled_set() && unbound_as_agent();
+			if (rejoin)
+				role = 'agent';
+			/* Lifts an unbind or "Mesh off" (see clear_user_disabled) */
+			const lift = want_en && (!was_en || role == 'agent') && user_disabled_set();
 			uci.set('zmesh', 'global', 'enabled', want_en ? '1' : '0');
-			if (want_en && (!was_en || role == 'agent'))
+			if (lift) {
 				clear_user_disabled(uci);
+				uci.delete('zmesh', 'global', 'unbound_role');
+			}
 			/*
 			 * Mesh switched off on an agent: enabled=0 role=agent alone is
 			 * an agent waiting for its controller, which zmesh-agent does
 			 * not yield on, so record that the user switched it off.
 			 * Switching Mesh on again or rejoin lifts it.
 			 */
-			if (was_en && !want_en && role == 'agent')
+			const agent_off = was_en && !want_en && role == 'agent';
+			if (agent_off)
 				uci.set('zmesh', 'global', 'user_disabled', '1');
 			uci.set('zmesh', 'global', 'arch_mode', arch);
 			uci.set('zmesh', 'global', 'role', role);
@@ -2975,7 +3334,10 @@ const methods = {
 					uci.set('zmesh', 'global', 'key_5gh', key_5gh);
 					uci.set('zmesh', 'global', 'encryption_5gh', enc_5gh);
 				} else {
+					/* No own name: the band follows 5G, key included */
 					uci.delete('zmesh', 'global', 'ssid_5gh');
+					uci.delete('zmesh', 'global', 'key_5gh');
+					uci.delete('zmesh', 'global', 'encryption_5gh');
 				}
 			}
 			uci.set('zmesh', 'global', 'hidden', p.hidden ? '1' : '0');
@@ -3025,7 +3387,13 @@ const methods = {
 			if (want_en)
 				sync_local_wifi(true);
 			const running = ensure_zmeshd(want_en, want_en, ssid);
-			return { ok: true, enabled: want_en, service_running: running };
+			if (lift && role == 'agent')
+				resume_zmesh_agent();
+			else if (want_en && role == 'agent')
+				ensure_zmesh_agent();
+			else if (agent_off)
+				kick_zmesh_agent();
+			return { ok: true, enabled: want_en, service_running: running, role: role };
 		}
 	},
 
@@ -3389,7 +3757,10 @@ const methods = {
 				uci.set('zmesh', 'global', 'fast_roam_offload', fro_val ? '1' : '0');
 				uci.delete('zmesh', 'global', 'woe_offload');
 			}
-			const woe_st = (p.woe_hw_offload != null) ? woe_apply(!!p.woe_hw_offload) : woe_status();
+			/* The driver switch (modules.d, next boot); fast_roam_offload is the roaming flag */
+			if (p.woe_hw_offload != null)
+				woe_apply(!!p.woe_hw_offload);
+			const woe_st = woe_status();
 			uci.set('zmesh', 'global', 'market_sign', msign);
 			uci.set('zmesh', 'global', 'mesh_v2', p.mesh_v2 ? '1' : '0');
 			if (p.wps_gate_1905 != null)
@@ -3430,6 +3801,58 @@ const methods = {
 		}
 	},
 
+	roompon_query: {
+		args: { op: 'status', args: {} },
+		call: function(req) {
+			const op = req.args?.op;
+			if (!RP_READ_OPS[op])
+				return { status: 3, error: 'unknown op' };
+			return roompon_ctl(roompon_args(op, req.args?.args));
+		}
+	},
+
+	roompon_call: {
+		args: { op: '', args: {} },
+		call: function(req) {
+			const op = req.args?.op;
+			if (!RP_CALL_OPS[op])
+				return { status: 3, error: 'unknown op' };
+			return roompon_ctl(roompon_args(op, req.args?.args));
+		}
+	},
+
+	roompon_result: {
+		args: { ticket: 0 },
+		call: function(req) {
+			const t = +req.args?.ticket;
+			if (!(t > 0))
+				return { status: 2, error: 'ticket missing' };
+			return roompon_ctl({ op: 'result', ticket: t });
+		}
+	},
+
+	/*
+	 * Lift an FTTR unbind on explicit request (the "rejoin" button on the
+	 * overview). Not gated on Mesh being enabled: an unbound slave has Mesh
+	 * off. An unbound agent becomes an agent again (restore_agent_role).
+	 * zmesh-agent may still yield for other reasons (auto_adopt_fttr=0, an
+	 * ISP WAN on pon).
+	 */
+	rejoin: {
+		call: function() {
+			const was = user_disabled_set();
+			const as_agent = was && unbound_as_agent();
+			clear_user_disabled(null);
+			if (as_agent)
+				restore_agent_role();
+			if (was)
+				resume_zmesh_agent();
+			else
+				kick_zmesh_agent();
+			return { ok: true, user_disabled: false, was_unbound: was, role_restored: as_agent };
+		}
+	},
+
 	mesh_action: {
 		args: { payload: {} },
 		call: function(req) {
@@ -3446,6 +3869,41 @@ const methods = {
 
 			const st_d = call_ctl([ 'dashboard' ]);
 			const local_id = get_local_controller_id(g, st_d.ok ? st_d.result : null);
+			const unbind_target = (cmd == 'leave_cluster' || cmd == 'unbind') ?
+				lc(trim('' + (p.node_id || p.target || p.al_mac || ''))) : '';
+			const local_unbind = (cmd == 'leave_cluster' || cmd == 'unbind') &&
+				(!length(unbind_target) || unbind_target == local_id);
+
+			/* FTTR slave adopted by zmesh-agent: undo the adoption (backup
+			 * restore, pon out of br-lan, rescue IP, user_disabled). The
+			 * adoption leaves zmesh.global.enabled=0, so this must work with
+			 * Mesh off, and zmeshd is only started again if Mesh is on after
+			 * the restore.
+			 */
+			if (local_unbind && access('/usr/sbin/zmesh-agent')) {
+				if (is_fttr_slave_local(uci)) {
+					const br = g.bridge || 'br-lan';
+					const rc = system(`/usr/sbin/zmesh-agent --bridge ${shell_quote(br)} --fttr-unbind >/dev/null 2>&1`);
+					if (rc != 0)
+						return { ok: false, error: 'FTTR 从光猫解绑失败' };
+					uci.unload('zmesh');
+					uci.load('zmesh');
+					if (!uci.get('zmesh', 'global'))
+						uci.set('zmesh', 'global', 'zmesh');
+					uci.set('zmesh', 'global', 'role', 'controller');
+					uci.set('zmesh', 'global', 'onboard_state', 'standalone');
+					uci.delete('zmesh', 'global', 'controller_id');
+					/* A rejoin makes it an agent again (unbound_as_agent) */
+					uci.set('zmesh', 'global', 'unbound_role', 'agent');
+					uci.commit('zmesh');
+					if (uci.get('zmesh', 'global', 'enabled') == '1')
+						ensure_zmeshd(true, false, null);
+					return { ok: true, role: 'controller', onboard_state: 'standalone', fttr_unbound: true, user_disabled: true };
+				}
+			}
+
+			if (!mesh_cfg_enabled())
+				return { ok: false, error: 'Mesh 总开关未启用，请先在「快速设置」勾选“启用 Mesh”' };
 
 			if (cmd == 'wps_press' || cmd == 'open_pair') {
 				const r = zmesh_call_ready([ 'pair', 'start' ]);
@@ -3465,6 +3923,24 @@ const methods = {
 				if (!r.ok)
 					return { ok: false, error: r.error || 'zmeshd 服务未就绪' };
 				return { ok: true, pair_mode: 'idle', pair_active: false, pair_remain: 0, pair_remaining: 0 };
+			}
+
+			/* Let in one node the join gate refuses; zmeshd takes only a node it sees now */
+			if (cmd == 'admit_node') {
+				if (!valid_mac(target_pre) || target_pre == local_id)
+					return { ok: false, error: '目标节点 MAC 无效' };
+				const r = zmesh_call_ready([ 'node-action', target_pre, 'admit' ]);
+				if (!r.ok)
+					return { ok: false, error: r.error || 'zmeshd 服务未就绪' };
+				if (!r.result?.ok) {
+					const why = {
+						'node not found': '该节点当前不在线，请确认网线连接后重试',
+						'node offline': '该节点当前不在线，请确认网线连接后重试',
+						'enrolment list full': '已允许的节点数量已达上限，请先删除不用的节点'
+					};
+					return { ok: false, error: why[r.result?.error || ''] || '无法允许该节点加入' };
+				}
+				return { ok: true, node_id: target_pre };
 			}
 
 			if (cmd == 'oem_sniff') {
@@ -3491,8 +3967,8 @@ const methods = {
 			}
 
 			if (cmd == 'leave_cluster' || cmd == 'unbind') {
-				const target = lc(trim('' + (p.node_id || p.target || p.al_mac || '')));
-				if (length(target) > 0 && target != local_id) {
+				const target = unbind_target;
+				if (!local_unbind) {
 					if (!valid_mac(target))
 						return { ok: false, error: '目标节点 MAC 无效' };
 					const r = zmesh_call_ready([ 'node-action', target, 'unbind' ]);
@@ -3500,13 +3976,13 @@ const methods = {
 						return { ok: false, error: r.error || '远端节点解绑失败' };
 					return { ok: true, result: r.result };
 				}
-				if (is_fttr_slave_local(uci) && access('/usr/sbin/zmesh-agent')) {
-					const br = g.bridge || 'br-lan';
-					const rc = system(`/usr/sbin/zmesh-agent --bridge ${shell_quote(br)} --fttr-unbind >/dev/null 2>&1`);
-					if (rc != 0)
-						return { ok: false, error: 'FTTR 从光猫解绑失败' };
-					return { ok: true, fttr_unbound: true, user_disabled: true };
-				}
+				/* Not an adopted FTTR slave (handled above): back to a
+				 * standalone controller. An agent leaves the controller's
+				 * Wi-Fi names behind: default names, security kept (as the
+				 * FTTR unbind), before zmeshd syncs the profile.
+				 */
+				if (g.role == 'agent' || g.role == 'slave')
+					wifi_default_names();
 				if (!uci.get('zmesh', 'global'))
 					uci.set('zmesh', 'global', 'zmesh');
 				uci.set('zmesh', 'global', 'role', 'controller');
@@ -4128,59 +4604,6 @@ const methods = {
 				progress: 2,
 				message: '已开始向 TP-Link 节点推送固件'
 			};
-		}
-	},
-
-	roompon_query: {
-		args: { op: 'status', args: {} },
-		call: function(req) {
-			const op = req.args?.op;
-			if (!RP_READ_OPS[op])
-				return { status: 3, error: 'unknown op' };
-			return roompon_ctl(roompon_args(op, req.args?.args));
-		}
-	},
-
-	roompon_call: {
-		args: { op: '', args: {} },
-		call: function(req) {
-			const op = req.args?.op;
-			if (!RP_CALL_OPS[op])
-				return { status: 3, error: 'unknown op' };
-			return roompon_ctl(roompon_args(op, req.args?.args));
-		}
-	},
-
-	roompon_result: {
-		args: { ticket: 0 },
-		call: function(req) {
-			const t = +req.args?.ticket;
-			if (!(t > 0))
-				return { status: 2, error: 'ticket missing' };
-			return roompon_ctl({ op: 'result', ticket: t });
-		}
-	},
-
-	/*
-	 * After the page applied its settings: with Mesh off zmeshd may be
-	 * disabled and have no reload trigger, so switching RoomPON on has to
-	 * start it. A running zmeshd is reloaded by its own trigger.
-	 */
-	roompon_apply: {
-		call: function() {
-			const on = roompon_enabled();
-			if (on && !access(SOCK_PATH))
-				system('/etc/init.d/zmeshd enable >/dev/null 2>&1; /etc/init.d/zmeshd reload >/dev/null 2>&1');
-			return { ok: true, enabled: on };
-		}
-	},
-
-	rejoin: {
-		call: function() {
-			clear_user_disabled(null);
-			if (getenv('ZMESH_DRY_RUN') != '1' && access('/etc/init.d/zmesh-agent'))
-				system('/etc/init.d/zmesh-agent restart >/dev/null 2>&1 || true');
-			return { ok: true, user_disabled: false };
 		}
 	}
 };
