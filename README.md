@@ -12,6 +12,41 @@
 
 ---
 
+## 当前固件（本仓库构建）
+
+| 项 | 值 |
+| --- | --- |
+| 文件名 | `ZTE-G7615AV5.BIN` |
+| 大小 / sha256 | 22.9 MiB / `06dafa0347b6453d5ec622d305724828f181ae4343b6d6388e22e57a049ffcf4` |
+| 发行版 | ImmortalWrt 25.12-SNAPSHOT（主机名 `ImmortalWrt`，官方 banner） |
+| 默认 LAN | `10.0.0.10/24` |
+| 默认 WiFi | SSID `ZTE`，WPA2/WPA3 混合（`sae-mixed`），密码 `12345678` |
+| 默认 DHCP | `.21–.200`，180 个地址，租约 2 小时 |
+| 主题 | 仅 Bootstrap |
+| FTTR | Full（`ZMESH_EDITION=full`）：FTTR 主光猫 + Mesh 控制器 |
+| 内核 | 除 `CONFIG_VETH=m` 外全部 `=y`（含 honk 所需 ftrace/BTF/nft_queue/inet_diag） |
+
+包含：`zmesh`/`zmeshd`/`zmesh-agent`、`zte-fttrd`、`zte-miniolt`、PON（`zte-pon-tools` + LuCI）、
+NPU 硬件转发与 SQM、ZTE IPTV（`zte-iptv-omcproxy`/`zte-iptv-msd` + LuCI）、
+`zte-audit` + LuCI、ZeroTier、WireGuard、SMB（ksmbd + wsdd2）、USB 存储
+（ext4/exFAT/NTFS3/FAT32 内建）、DDNS、UPnP、WOL、ttyd/tmux/rsync/dig/iftop/nload/htop。
+
+不包含：honk、dae、FlowProxy、prism、LXC、fwupdate、v2ray geo、Design/Argon/AeroWRT 主题。
+
+### FTTR 组网
+
+主光猫刷本固件即可；**原厂 ZTE G1615 从光猫不需要刷机**，光纤接主光猫 FTTR 口后
+由 mini-OLT 自动纳管（LuCI「Mesh 组网 → 原厂从光猫」）。我们的主/从固件之间用
+`ImmortalWrt-FTTR` 作为 OLT 标识，不再兼容旧的 `ZWRT-FTTR`。
+
+### 刷机
+
+G7615AV5 必须用社区工具包刷（自动备份全分区、写 initramfs、`ubiformat` + `sysupgrade -n`），
+详见 `vhu231/ZWRT-G7615AV5` 的教程。本固件使用同样的目录布局与刷机流程；把工具包
+`firmware\` 里的 `*-squashfs-sysupgrade.bin` 换成上表这份，过渡 initramfs 用工具包自带的即可。
+刷前拔光纤、接 LAN2–LAN4（不要接 2.5G LAN1）、做好全分区备份；刷完先配置 PON 的 SN/LOID/
+模式和宽带账号，再插光纤。
+
 ## 功能特点
 
 - **NPU 硬件级网络加速**：直接对接 OpenWrt 原生 `firewall4` 流量卸载，IPv4 / IPv6、PPPoE 拨号、VLAN、纯二层桥接及 DS-Lite / 4in6 隧道均可由硬件直接转发，跑满千兆/万兆宽带时 CPU 占用极低（`ZX279133` 与 `ZX279132` 共享 `ZFP V4.0` 硬件转发架构，`ZX279131` 支持以太网 TC flower 硬件流卸载）。
@@ -159,7 +194,7 @@ dmesg | grep -Ei 'zx27913|npu|ppu|pon|woe|fnoffload|fttr|warn|bug|oops|panic' | 
 
 ## 致谢与开源许可
 
-ZWRT 的持续演进离不开上游开源社区的技术积累，也离不开众多玩家拆机接串口、备份分区、冒着变砖风险完成一次次真机测试。在此向所有支持本项目的项目与个人致以诚挚感谢：
+本项目的持续演进离不开上游开源社区的技术积累，也离不开众多玩家拆机接串口、备份分区、冒着变砖风险完成一次次真机测试。在此向所有支持本项目的项目与个人致以诚挚感谢：
 
 ### 1. 上游开源项目与技术基石
 

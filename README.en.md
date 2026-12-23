@@ -6,11 +6,48 @@
 
 Open-source [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) (`openwrt-25.12`, Linux `7.3.10`) firmware for ZTE **ZX279133 / ZX279132 / ZX279131** routers and 10G PON optical gateways.
 
-ZWRT replaces vendor legacy kernels and closed-source binary modules with a clean, fully open-source software stack — giving you standard OpenWrt configuration and package compatibility while keeping full NPU hardware packet acceleration, native 10G fiber access, and hardware-offloaded Wi-Fi.
+This firmware replaces vendor legacy kernels and closed-source binary modules with a clean, fully open-source software stack — giving you standard OpenWrt configuration and package compatibility while keeping full NPU hardware packet acceleration, native 10G fiber access, and hardware-offloaded Wi-Fi.
 
 Contents: [Features](#features) · [Supported Devices](#supported-devices) · [Quick Build](#quick-build) · [Documentation](#documentation) · [Reporting Bugs & Contributing](#reporting-bugs--contributing) · [Acknowledgements & License](#acknowledgements--license)
 
 ---
+
+## Current firmware (built from this repository)
+
+| Item | Value |
+| --- | --- |
+| File | `ZTE-G7615AV5.BIN` |
+| Size / sha256 | 22.9 MiB / `06dafa0347b6453d5ec622d305724828f181ae4343b6d6388e22e57a049ffcf4` |
+| Distribution | ImmortalWrt 25.12-SNAPSHOT (hostname `ImmortalWrt`, official banner) |
+| LAN | `10.0.0.10/24` |
+| WiFi | SSID `ZTE`, WPA2/WPA3 mixed (`sae-mixed`), key `12345678` |
+| DHCP | `.21–.200`, 180 leases, 2h |
+| Theme | Bootstrap only |
+| FTTR | Full (`ZMESH_EDITION=full`): FTTR master + Mesh controller |
+| Kernel | everything built in except `CONFIG_VETH=m` |
+
+Includes: `zmesh`/`zmeshd`/`zmesh-agent`, `zte-fttrd`, `zte-miniolt`, PON (`zte-pon-tools` + LuCI),
+NPU offload and SQM, ZTE IPTV (`zte-iptv-omcproxy`/`zte-iptv-msd` + LuCI), `zte-audit` + LuCI,
+ZeroTier, WireGuard, SMB (ksmbd + wsdd2), USB storage (ext4/exFAT/NTFS3/FAT32 built in),
+DDNS, UPnP, WOL, ttyd/tmux/rsync/dig/iftop/nload/htop.
+
+Not included: honk, dae, FlowProxy, prism, LXC, fwupdate, v2ray geo, Design/Argon/AeroWRT themes.
+
+### FTTR
+
+Only the master gateway needs this firmware. A stock ZTE G1615 slave does **not** need
+flashing: connect its PON port to the master FTTR port and the mini-OLT adopts it
+(LuCI "Mesh → stock slaves"). Our master/slave firmware advertises `ImmortalWrt-FTTR`
+as the OLT equipment ID and no longer accepts the old `ZWRT-FTTR`.
+
+### Flashing
+
+Use the community toolkit from `vhu231/ZWRT-G7615AV5`: it backs up all partitions, writes
+the initramfs and runs `ubiformat` + `sysupgrade -n`. Replace the
+`*-squashfs-sysupgrade.bin` inside its `firmware\` folder with the file above; the
+toolkit's own initramfs is fine. Unplug the fiber, use LAN2-LAN4 (not the 2.5G LAN1),
+keep the full-partition backup, and set the PON SN/LOID/mode and broadband account
+before plugging the fiber back in.
 
 ## Features
 
@@ -159,13 +196,13 @@ New board ports, driver fixes, and package improvements are welcome. Please read
 
 ## Acknowledgements & License
 
-ZWRT builds upon years of upstream open-source work and the hands-on efforts of community members who opened hardware enclosures, wired UART consoles, backed up calibration partitions, and tested builds across carrier variants. Sincere thanks to every project and individual involved:
+This project builds upon years of upstream open-source work and the hands-on efforts of community members who opened hardware enclosures, wired UART consoles, backed up calibration partitions, and tested builds across carrier variants. Sincere thanks to every project and individual involved:
 
 ### 1. Upstream Open-Source Foundations
 
 - **[OpenWrt](https://openwrt.org/) & [ImmortalWrt](https://github.com/immortalwrt/immortalwrt)**: For the build system, `firewall4` (`nftables`), `ubus` / `rpcd` / `ucode` runtime infrastructure, and the modern LuCI web framework that make a standard open-source experience possible on ZTE hardware.
 - **[coolsnowwolf (Lean)](https://github.com/coolsnowwolf)**: Sincere thanks to Lean for generous development guidance and technical insight throughout this project; his deep experience in the OpenWrt ecosystem and low-level board adaptation helped steer us past countless pitfalls.
-- **Linux Kernel & Wireless Communities (`mac80211` / `mt76` / `ath12k`)**: To the kernel networking maintainers and the `mt76` and `ath12k` teams whose upstream drivers allow ZWRT to run a 100% open-source Wi-Fi 6 / Wi-Fi 7 stack (`MT7916`, `MT7993`, `QCN6224`, `QCN9224`) coordinated with NPU hardware offload.
+- **Linux Kernel & Wireless Communities (`mac80211` / `mt76` / `ath12k`)**: To the kernel networking maintainers and the `mt76` and `ath12k` teams whose upstream drivers allow this firmware to run a 100% open-source Wi-Fi 6 / Wi-Fi 7 stack (`MT7916`, `MT7993`, `QCN6224`, `QCN9224`) coordinated with NPU hardware offload.
 - **Bundled Ecosystem Projects & Theme Authors**: To **[@0x5826](https://github.com/0x5826)** and **[`0x5826/openwrt-packages-extras`](https://github.com/0x5826/openwrt-packages-extras)** for the `fw4` transparent policy routing, DNS coordination, failover, and modern LuCI architecture behind [`luci-app-flowproxy`](package/fxfall/luci-app-flowproxy/README.md), together with **[Netfilter / nftables](https://netfilter.org/)**, `iproute2`, `iputils`, `cURL`, and the maintainers of public GeoIP / Chnroute / AdBlock rule lists; to the **prpl Foundation (`prplMesh`)** and Andrei Ovcharenko's stock OpenWrt packaging work for the EasyMesh foundation; **`msd_lite`** and **`rtp2httpd`** for pioneering multicast-to-HTTP unicast streaming and FCC fast channel change designs; **OpenAppFilter (OAF)** for inspiring application signature classification; and the authors and maintainers of **`luci-theme-design`**, **AeroWRT (`luci-theme-aerowrt`)**, and **`luci-theme-argon`**.
 
 ### 2. Bootloader & Hardware Pioneers
