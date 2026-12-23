@@ -529,7 +529,7 @@ bool zmesh_fttr_check_l1(const struct zmesh_fttr_adopt_ctx *fc,
 		(void)extract_json_str(g_pond_resp, "sn",
 				       info.onu_sn, sizeof(info.onu_sn));
 		/* Prefix check on the raw OLT string, then keep only safe bytes */
-		info.is_zwrt_fttr = (strncmp(info.olt_equipment_id, "ZWRT-FTTR", 9U) == 0);
+		info.is_zwrt_fttr = ((strncmp(info.olt_equipment_id, "ImmortalWrt-FTTR", 16U) == 0 || strncmp(info.olt_equipment_id, "ZWRT-FTTR", 9U) == 0));
 		zmesh_fttr_sanitize_token(info.olt_vendor);
 		zmesh_fttr_sanitize_token(info.olt_equipment_id);
 		zmesh_fttr_sanitize_token(info.onu_sn);
@@ -1555,7 +1555,7 @@ char zmesh_fttr_sync_l2br(const struct zmesh_fttr_adopt_ctx *fc)
 	if (!read_pon_fttr_state(fc, action, sizeof(action), olt, sizeof(olt), &auth_ok))
 		return 0;
 	if (strcmp(action, "fttr_ready") == 0 && auth_ok &&
-	    strncmp(olt, "ZWRT-FTTR", 9U) == 0)
+	    (strncmp(olt, "ImmortalWrt-FTTR", 16U) == 0 || strncmp(olt, "ZWRT-FTTR", 9U) == 0))
 		want = 'Y';
 	else
 		want = 'N';

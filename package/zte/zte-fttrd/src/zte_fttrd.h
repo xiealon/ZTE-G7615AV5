@@ -17,7 +17,7 @@
 #define FTTR_OMCI_RETRY_SEC	6LL	/* doubled after every attempt */
 #define FTTR_OMCI_MAX_TRIES	5U
 #define FTTR_OMCI_MAX_UNIS	8U
-#define FTTR_OLT_EQUIPMENT_ID	"ZWRT-FTTR"	/* OLT-G, tells a ZWRT slave who its master is */
+#define FTTR_OLT_EQUIPMENT_ID	"ImmortalWrt-FTTR"	/* OLT-G, tells a ZWRT slave who its master is */
 #define FTTR_MGMT_VID_DEF	4000U	/* zte_fttr.mgmt.vid when unset or invalid */
 /* ZWRT FTTR slave marker: vendor-specific ME, instance 0, read-only. Only a
  * ZWRT slave answers it, and only to a ZWRT master; it is not in its MIB.

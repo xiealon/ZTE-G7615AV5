@@ -2526,7 +2526,7 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 								   sizeof(ctx->olt_equipment_id));
 						/* Before the master reads the LOID */
 						ctx->olt_is_zwrt_fttr =
-							strcmp(ctx->olt_equipment_id, "ZWRT-FTTR") == 0;
+							(strcmp(ctx->olt_equipment_id, "ImmortalWrt-FTTR") == 0 || strcmp(ctx->olt_equipment_id, "ZWRT-FTTR") == 0);
 						if (ctx->olt_is_zwrt_fttr && !claimed &&
 						    !ctx->cfg.fttr_slave)
 							zte_pond_log_event(ctx, "auth",

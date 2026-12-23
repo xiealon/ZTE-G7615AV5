@@ -302,7 +302,7 @@ bool zte_pon_mc_flow_in_use(const struct zte_pond_ctx *ctx,
 	 */
 	if ((f->uni_vid == ZTE_PON_VLAN_UNTAGGED ||
 	     f->uni_vid == ZTE_PON_VLAN_UNSPEC) &&
-	    strncmp(ctx->olt_equipment_id, "ZWRT-FTTR", 9) == 0)
+	    (strncmp(ctx->olt_equipment_id, "ImmortalWrt-FTTR", 16) == 0 || strncmp(ctx->olt_equipment_id, "ZWRT-FTTR", 9) == 0))
 		return true;
 
 	/*
