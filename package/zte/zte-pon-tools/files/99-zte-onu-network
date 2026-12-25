@@ -17,6 +17,7 @@ uci -q set network.lan.proto=static
 uci -q set network.lan.ipaddr=192.168.1.1
 uci -q set network.lan.netmask=255.255.255.0
 
+
 if [ -e /proc/device-tree/chosen/zte,sg351-safe-network ] || \
    [ -e /proc/device-tree/chosen/zte,onu-safe-network ]; then
 	uci -q set network.lan.auto=0
@@ -34,7 +35,25 @@ uci -q show network | while IFS= read -r line; do
 	esac
 done
 
+
+# --- ImmortalWrt G7615AV5 extra defaults ---
+case "$(board_name)" in
+*g7615av5*)
+	uci -q set system.@system[0].hostname='G7615AV5'
+	uci -q set system.@system[0].zram_size_mb='256'
+	uci -q set system.@system[0].zram_comp_algo='lzo-rle'
+	# FTTR 原厂从光猫 (G1615) support: enable by default
+	uci -q set zte_fttr.global.enabled='1'
+	uci -q set zte_fttr.global.loid_auth='legacy'
+	uci -q set zte_fttr.global.debug='0'
+	# zmesh full controller (Wi-Fi mesh + RoomPON for stock G1615)
+	uci -q set zmesh.global.enabled='1'
+	uci -q set zmesh.global.role='controller'
+	uci -q set zmesh.roompon.enabled='1'
+	uci -q set zmesh.roompon.require_fttr='1'
+	;;
+esac
+
 uci -q set system.@system[0].zte_onu_net_init=1
-uci -q commit network
-uci -q commit system
+uci -q commit
 exit 0

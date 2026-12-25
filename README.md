@@ -8,6 +8,9 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 - **更新日志**：每个版本一个文件，都在 [`changelog/`](changelog)；Release 页只放固件下载和必看的提醒。
 - 本页只写 ZWRT-Mod 在上游之上的改动。以前写在 README 里的细节（组播来源对照表、4-Bulk DDR 与 FAST_STAT、FTTR 伴随口 lan1 的队列、PPU 槽位分配等）见[旧版 README](https://github.com/vhu231/ZWRT-Mod/blob/86eb748cca/README.md) 和 [`docs/`](docs)。
 
+
+> **实测提示（G7615AV5）**：经过实测，挂在**中兴路由**下使用其 Mesh 能力，无法发挥 FTTR 的最大优势；建议使用**上级 PON 网络**连接后，直接通过 **FTTR 方式组网**使用。
+
 ## 支持机型与固件
 
 | 机型 | 固件 | 用途 | 机型仓库（刷机工具、教程） | 最新 Release |
