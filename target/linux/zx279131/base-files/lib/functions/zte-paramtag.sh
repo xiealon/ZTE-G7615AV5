@@ -3,6 +3,9 @@
 # Read a 6-byte MAC entry from ZTE parameter-tags JFFS2 "paramtag" (TAGH0201).
 # Usage: zte_paramtag_read_tag <4-hex-digit-tag>   (e.g. 0001, 0180, 0401)
 
+# macaddr_canonicalize() lives in system.sh; callers may only source this file.
+[ -r /lib/functions/system.sh ] && . /lib/functions/system.sh
+
 zte_paramtag_read_tag() {
 	local want="$1"
 	local mtd_idx mnt mac
@@ -60,4 +63,56 @@ zte_paramtag_read_tag() {
 
 zte_paramtag_read_mac() {
 	zte_paramtag_read_tag 0001
+}
+
+# Dump every TAGH0201 TLV as "<u16-tag-hex> <payload-hex>".
+# Unlike zte_paramtag_read_tag(), tag IDs are normalized to the numeric
+# little-endian value used by the TAGH0201 specification (e.g. 0200, 0886).
+zte_paramtag_dump_tags() {
+	local mtd_idx mnt
+
+	mtd_idx=$(find_mtd_index "parameter-tags")
+	[ -n "$mtd_idx" ] || mtd_idx=$(find_mtd_index "parameter_tags")
+	[ -n "$mtd_idx" ] || mtd_idx=$(find_mtd_index "parameter tags")
+	[ -n "$mtd_idx" ] || return 1
+
+	grep -q '[[:space:]]jffs2$' /proc/filesystems 2>/dev/null || return 1
+
+	mnt=$(mktemp -d /tmp/ptag.XXXXXX) || return 1
+	if mount -t jffs2 -o ro "/dev/mtdblock${mtd_idx}" "$mnt" 2>/dev/null; then
+		if [ -f "$mnt/paramtag" ]; then
+			hexdump -v -e '1/1 "%02x"' "$mnt/paramtag" | awk '
+			function hbyte(s, p,   a, b) {
+				a = index("0123456789abcdef", substr(s, p, 1)) - 1
+				b = index("0123456789abcdef", substr(s, p + 1, 1)) - 1
+				return (a >= 0 && b >= 0) ? (a * 16 + b) : -1
+			}
+			function hu16le(s, p,   lo, hi) {
+				lo = hbyte(s, p); hi = hbyte(s, p + 2)
+				return (lo >= 0 && hi >= 0) ? (lo + hi * 256) : -1
+			}
+			{
+				s = tolower($0)
+				if (substr(s, 1, 8) != "54414748") exit 1
+				pos = 41
+				n = length(s)
+				while (pos + 11 <= n) {
+					tag = substr(s, pos, 4)
+					alen = hu16le(s, pos + 8)
+					if (alen < 0) exit 1
+					if (pos + 12 + alen * 2 - 1 <= n) {
+						/* Normalize to the numeric little-endian TLV id. */
+						tag = substr(tag, 3, 2) substr(tag, 1, 2)
+						printf "%s %s\n", tag,
+							substr(s, pos + 12, alen * 2)
+					}
+					step = int((6 + alen + 3) / 4) * 4
+					if (step <= 0) exit 1
+					pos += step * 2
+				}
+			}'
+		fi
+		umount "$mnt" 2>/dev/null
+	fi
+	rmdir "$mnt" 2>/dev/null
 }

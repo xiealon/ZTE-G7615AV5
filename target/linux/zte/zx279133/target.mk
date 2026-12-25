@@ -2,6 +2,7 @@ ARCH:=aarch64
 SUBTARGET:=zx279133
 BOARDNAME:=ZX279133 / ZX279132 based boards
 CPU_TYPE:=cortex-a53
+FEATURES+=audio
 KERNELNAME:=Image dtbs
 
 # ZX279133 SoC-wide default hardware acceleration & diagnostics packages:
@@ -25,6 +26,7 @@ DEFAULT_PACKAGES += \
 	zte-core \
 	zte-client-limits \
 	zte-wan-ports \
+	zte-loopd \
 	kmod-nf-flow \
 	kmod-nft-offload \
 	kmod-nft-compat \

@@ -2711,7 +2711,7 @@ Subject: [PATCH] net: zte: add ZX279133 NPPT IDM DMA, XMAC/SMAC, TM and DT multi
 +};
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -0,0 +1,866 @@
+@@ -0,0 +1,877 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitfield.h>
@@ -2786,6 +2786,14 @@ Subject: [PATCH] net: zte: add ZX279133 NPPT IDM DMA, XMAC/SMAC, TM and DT multi
 +static void zx279133_napi_del(void *data)
 +{
 +	netif_napi_del(data);
++}
++
++static void zx279133_rx_quiesce_action(void *data)
++{
++	struct zx279133_eth *eth = data;
++
++	zx279133_shutdown(eth);
++	zx279133_shared_rx_stop(eth);
 +}
 +
 +static void zx279133_rx_affinity_clear(void *data)
@@ -3520,6 +3528,9 @@ Subject: [PATCH] net: zte: add ZX279133 NPPT IDM DMA, XMAC/SMAC, TM and DT multi
 +	eth->rx_rss_map[0] = 0xf0;
 +	eth->rx_rss_map[1] = 0xf0;
 +	/* Runs after the netdev is unregistered, when nothing queues it. */
++	ret = devm_add_action_or_reset(dev, zx279133_rx_quiesce_action, eth);
++	if (ret)
++		return ret;
 +	ret = devm_add_action_or_reset(dev, zx279133_rx_mode_work_cancel, eth);
 +	if (ret)
 +		return ret;
@@ -3674,7 +3685,7 @@ Subject: [PATCH] net: zte: add ZX279133 NPPT IDM DMA, XMAC/SMAC, TM and DT multi
 +	spin_unlock_irq(&eth->irq_lock);
 +}
 +
-+static void zx279133_shared_rx_stop(struct zx279133_eth *eth)
++void zx279133_shared_rx_stop(struct zx279133_eth *eth)
 +{
 +	unsigned long flags;
 +

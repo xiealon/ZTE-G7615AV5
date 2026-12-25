@@ -2035,7 +2035,7 @@ void zte_omci_resolve_mgmt(const struct zte_pond_ctx *ctx,
 	case ZTE_MGMT_VLAN_ANY:
 		break;
 	case ZTE_MGMT_VLAN_AUTO:
-		if (ctx->olt_is_zwrt_fttr)
+		if (ctx->olt_is_zwrt_fttr && ctx->cfg.fttr_slave)
 			break;
 		return;
 	default:
@@ -2070,7 +2070,10 @@ void zte_omci_resolve_mgmt(const struct zte_pond_ctx *ctx,
 		}
 		out->vid = vid;
 		out->iphost_eid = ip->entity_id;
-		out->trusted = ctx->olt_is_zwrt_fttr;
+		/* The OLT-G equipment ID alone proves nothing: as for the LOID,
+		 * the local fttr_slave switch has to be on too
+		 */
+		out->trusted = ctx->olt_is_zwrt_fttr && ctx->cfg.fttr_slave;
 		return;
 	}
 }

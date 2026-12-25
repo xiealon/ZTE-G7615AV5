@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * RoomPON module event layer: file descriptors and one-shot timers driven
- * by the zmeshd loop (fill_pollfds / on_pollfds), with the same shape as
- * the uloop calls the former standalone daemon used, so its state machines
- * carry over unchanged. Single threaded; callbacks run in the zmeshd loop
+ * by the zmeshd loop (fill_pollfds / on_pollfds), in the shape of the
+ * libubox uloop calls. Single threaded; callbacks run in the zmeshd loop
  * and must not block.
  */
 #ifndef ZTE_ROOMPON_EV_H

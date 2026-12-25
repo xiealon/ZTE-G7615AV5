@@ -265,8 +265,8 @@ msgstr "请检查输入字段格式"
 msgid "Steer to Selected Node"
 msgstr "引导漫游至所选节点"
 
-msgid "Client AP binding policy saved and dispatched"
-msgstr "终端接入点绑定策略已保存并下发"
+msgid "Client AP binding policy saved"
+msgstr "终端接入点绑定策略已保存"
 
 msgid "Client AP binding removed"
 msgstr "已解除终端接入点绑定"
@@ -592,15 +592,6 @@ msgstr "多主控冲突告警：检测到另一台主控（"
 msgid ") also has pairing active. This device is locked as controller and will not demote; to adopt the other device as an agent, unbind or reset it first."
 msgstr "）也在发起配对。本机已锁定主控不会降级；如需纳管对方为子节点，请先解绑或重置对方。"
 
-msgid "Scheduled Quiet Hours active: fronthaul Wi-Fi across the mesh is sleeping on schedule (802.11s/WDS/wired backhaul remains online and will auto-resume)."
-msgstr "当前处于【定时静音时段】，全网前传 Wi-Fi 已按计划休眠（802.11s/WDS/有线回程保持在线，到点自动恢复）。"
-
-msgid "Guest Wi-Fi Quiet Hours active: Guest Wi-Fi broadcasting is paused."
-msgstr "当前处于【访客网络定时静音时段】，访客 Wi-Fi 已暂停广播。"
-
-msgid "Scheduled Night LED Off active: LEDs on all capable mesh nodes are turned off on schedule."
-msgstr "当前处于【指示灯定时夜间关闭时段】，全网支持灯光管控节点的机身指示灯已按计划熄灭。"
-
 msgid "Guest Wi-Fi timer active; auto-off in ~"
 msgstr "访客 Wi-Fi 限时开启中，预计剩余 "
 
@@ -621,6 +612,9 @@ msgstr "作为母路由开启并配对 (120s)"
 
 msgid "Join Controller as Agent (120s)"
 msgstr "作为子路由接入母路由 (120s)"
+
+msgid "This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device."
+msgstr "本机通过网线加入了 Mesh。本机的 DHCP 服务器已关闭，LAN 地址由主路由分配（您自己设过 LAN 地址时保持不变）。解绑后恢复为独立路由并重新打开 DHCP 服务器，同时停止自动接入，直到在本机点击“恢复自动接入”。"
 
 msgid "This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it."
 msgstr "本机是经光纤桥接到主猫的 FTTR 从猫。解绑后恢复为独立路由（192.168.1.1）并停止自动重新接入，直到在本机快速设置里把 Mesh 从关闭改为启用，或在 Mesh 启用时把节点角色选为“子节点 (Agent)”并保存，或在本机点击“恢复自动接入”。按 WPS 键不会解除。"
@@ -985,23 +979,8 @@ msgstr "组网模式"
 msgid "Node Role"
 msgstr "节点角色"
 
-msgid "Wireless Backhaul Pairing Support"
-msgstr "无线回程配对支持"
-
-msgid "Enable hidden wireless backhaul interface for button-pairing EasyMesh, TP-Link Mesh+, and ZTE agent nodes"
-msgstr "启用隐藏无线回程接口，支持 EasyMesh、TP-Link 易展及中兴子节点按键配对接入"
-
-msgid "Agent WAN Port Auto-Bridge"
-msgstr "子节点 WAN 口盲插"
-
-msgid "When joining as an agent, automatically bridge the WAN port into br-lan if the uplink cable is plugged into WAN"
-msgstr "作为子节点接入时，若上联网线插在 WAN 口则自动并入局域网网桥"
-
 msgid "Wireless Network Settings"
 msgstr "无线网络设置"
-
-msgid "Configure Main Wi-Fi, IoT, and Guest networks; synced to joined agents upon saving"
-msgstr "配置主 Wi-Fi、IoT 与访客网络，保存后同步至已接入的子节点"
 
 msgid "Smart Connect (Dual-Band Merge)"
 msgstr "双频合一"
@@ -1018,20 +997,11 @@ msgstr "显示密码"
 msgid "Hide Main Wi-Fi SSID"
 msgstr "隐藏主 Wi-Fi SSID"
 
-msgid "Enable Multi-Link Operation (MLO) for local Wi-Fi 7 radios and compatible agents"
-msgstr "对支持 Wi-Fi 7 的本机射频及兼容子节点启用多链路聚合 (MLO)"
-
 msgid "Wi-Fi 5 Compatibility Mode"
 msgstr "Wi-Fi 5 兼容模式"
 
-msgid "Improve compatibility with legacy printers, cameras, and older NICs by disabling Wi-Fi 6/7 extensions and mandatory PMF"
-msgstr "提升老旧打印机、摄像头与旧款网卡的兼容性，关闭 Wi-Fi 6/7 扩展特性及强制 PMF"
-
 msgid "2.4G IoT Network"
 msgstr "2.4G IoT 专用网络"
-
-msgid "Enable an isolated 2.4G WPA2-PSK network for 2.4G-only smart home devices"
-msgstr "启用独立的 2.4G WPA2-PSK 网络，适配仅支持 2.4G 的智能家居设备"
 
 msgid "Guest Wi-Fi"
 msgstr "访客 Wi-Fi"
@@ -1039,23 +1009,14 @@ msgstr "访客 Wi-Fi"
 msgid "Additional Wireless Networks (Multi-SSID)"
 msgstr "额外无线网络 (多 SSID)"
 
-msgid "Add up to 4 additional wireless networks, synced to compatible Mesh agents on save"
-msgstr "最多可添加 4 个附加无线网络，保存后同步至兼容的 Mesh 子节点"
-
 msgid "5G High"
 msgstr "5G 高频"
-
-msgid "5G Low"
-msgstr "5G 低频"
 
 msgid "Auto"
 msgstr "自动"
 
 msgid "Default (Device High TX Power)"
 msgstr "默认（设备原厂高功率）"
-
-msgid "Default (Follow Auto)"
-msgstr "默认（跟随自动）"
 
 msgid "High (Max Coverage)"
 msgstr "高（强覆盖）"
@@ -1072,9 +1033,6 @@ msgstr "可选，填写后优先生效 (1~30 dBm)"
 msgid "Current:"
 msgstr "当前："
 
-msgid "· Ch"
-msgstr "· 信道"
-
 msgid "TX Power Level"
 msgstr "信号强度档位"
 
@@ -1083,9 +1041,6 @@ msgstr "自定义功率 (dBm)"
 
 msgid "Failed to save TX power level"
 msgstr "信号强度保存失败"
-
-msgid "TX power settings dispatched"
-msgstr "信号强度设置已下发"
 
 msgid "Apply Adjustment"
 msgstr "应用调节"
@@ -1099,15 +1054,6 @@ msgstr "单独调整该节点各频段的信号强度。当跨品牌节点无法
 msgid "Leave empty to follow mesh-wide main SSID"
 msgstr "留空则跟随全网统一主 SSID"
 
-msgid "5G-HIGH (High Band)"
-msgstr "5G-HIGH (高频)"
-
-msgid "5G-LOW (Low Band)"
-msgstr "5G-LOW (低频)"
-
-msgid "Follow Global / Keep Current ("
-msgstr "跟随全局 / 保持当前（"
-
 msgid "Auto Optimal (Auto)"
 msgstr "自动优选 (Auto)"
 
@@ -1120,17 +1066,8 @@ msgstr "自动频宽 (Auto)"
 msgid "Auto Power"
 msgstr "自动功率"
 
-msgid "Default ("
-msgstr "默认 ("
-
 msgid "Medium"
 msgstr "标准（中）"
-
-msgid "Low (Reduce Overlap)"
-msgstr "低（减小重叠）"
-
-msgid "Leave empty for default ("
-msgstr "留空保持默认 ("
 
 msgid "Leave empty to follow global (default 100 ms)"
 msgstr "留空跟随全局 (默认 100 ms)"
@@ -1141,9 +1078,6 @@ msgstr "关闭该频段"
 msgid "Channel Width"
 msgstr "频宽模式"
 
-msgid "TX Power (1~30 dBm)"
-msgstr "发射功率 (1~30 dBm)"
-
 msgid "Beacon Interval (40~1000 ms)"
 msgstr "Beacon 间隔 (40~1000 ms)"
 
@@ -1152,9 +1086,6 @@ msgstr "保存节点配置失败"
 
 msgid "Node room alias saved"
 msgstr "节点房间别名已保存"
-
-msgid "Node settings saved and synced"
-msgstr "节点配置已保存并同步生效"
 
 msgid "Save & Dispatch"
 msgstr "保存并下发"
@@ -1423,17 +1354,14 @@ msgstr "六"
 msgid "Sun"
 msgstr "日"
 
-msgid "FT-over-Air (Default)"
-msgstr "FT-over-Air（默认）"
-
 msgid "Wired first; auto-failover to wireless backhaul"
 msgstr "有线优先，断开后自动切换无线回程"
 
 msgid "Wired Backhaul Only"
 msgstr "仅使用有线回程"
 
-msgid "Wireless Backhaul Only (802.11s / WDS)"
-msgstr "仅使用无线回程 (802.11s / WDS)"
+msgid "Wireless Backhaul Only (802.11s)"
+msgstr "仅使用无线回程 (802.11s)"
 
 msgid "5G Channel"
 msgstr "5G 信道"
@@ -1446,21 +1374,6 @@ msgstr "定时规则最多支持 8 条"
 
 msgid "+ Add Schedule Rule"
 msgstr "+ 添加定时规则"
-
-msgid "No schedule rules configured (supports mesh-wide night LED off, fronthaul/guest Wi-Fi quiet hours, and scheduled reboot; never triggers before NTP sync)."
-msgstr "暂未配置定时规则（支持全网指示灯夜间熄灭、前传/访客 Wi-Fi 定时静音及凌晨定时重启维护，未完成 NTP 校时前绝不误触发）。"
-
-msgid "Mesh-Wide Night LED Off"
-msgstr "全网面板指示灯夜间关闭"
-
-msgid "Mesh-Wide Fronthaul Wi-Fi Quiet"
-msgstr "全网前传 Wi-Fi 静音"
-
-msgid "Guest Wi-Fi Quiet Only"
-msgstr "仅访客 Wi-Fi 静音"
-
-msgid "Scheduled Reboot (Start Time Only)"
-msgstr "定时重启维护 (仅按开始时间)"
 
 msgid "Schedule Type"
 msgstr "计划类型"
@@ -1476,9 +1389,6 @@ msgstr "重复星期"
 
 msgid "Disable MAC Access Control"
 msgstr "关闭 MAC 访问控制"
-
-msgid "Blacklist (Block listed clients across all nodes and kick immediately)"
-msgstr "黑名单模式（禁止列表内终端连入全网任一节点并立即踢下线）"
 
 msgid "Whitelist (Allow only listed clients to associate)"
 msgstr "白名单模式（仅允许列表内终端接入 Wi-Fi）"
@@ -1497,9 +1407,6 @@ msgstr "不可添加组播、广播或全零 MAC 地址"
 
 msgid "MAC access control list supports up to 32 clients"
 msgstr "MAC 访问控制列表最多支持 32 个终端"
-
-msgid "List is empty. Added entries will sync to the controller and all compatible Mesh agents."
-msgstr "当前列表为空。添加后将同步至主路由与所有兼容的 Mesh 子节点。"
 
 msgid "Native Support"
 msgstr "原生支持"
@@ -1566,9 +1473,6 @@ msgstr "EasyMesh / 有线"
 
 msgid "Advanced settings saved (Mesh is disabled; will take effect once enabled)"
 msgstr "高级配置已保存（Mesh 总开关未启用，开启后自动生效）"
-
-msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
-msgstr "漫游参数、原厂安全门控、定时计划与 MAC 访问控制已保存并同步"
 
 msgid "Save Settings"
 msgstr "保存设置"
@@ -1666,9 +1570,6 @@ msgstr "802.11r 快速漫游 (FT)"
 msgid "Mobility Domain"
 msgstr "移动域 (Mobility Domain)"
 
-msgid "802.11r Transition Mode"
-msgstr "802.11r 切换模式"
-
 msgid "802.11k Neighbor Reports"
 msgstr "802.11k 邻居报告"
 
@@ -1684,17 +1585,17 @@ msgstr "2.4G 漫游阈值 (dBm)"
 msgid "5G Roaming Threshold (dBm)"
 msgstr "5G 漫游阈值 (dBm)"
 
-msgid "Weak-Signal Force Kick"
-msgstr "弱信号强制剔除"
-
-msgid "Disconnect and steer client when signal stays 8 dB below threshold and another online node is available"
-msgstr "当终端信号持续低于阈值 8 dB 且存在其他在线节点时，触发断开重连以辅助漫游"
-
 msgid "Backhaul Link Policy"
 msgstr "回程链路策略"
 
 msgid "Wireless Backhaul Channel"
 msgstr "无线回程信道"
+
+msgid "The package zmesh-backhaul is not installed: there is no wireless backhaul, only the wired one is used."
+msgstr "未安装软件包 zmesh-backhaul：无线回程不可用，仅使用有线回程。"
+
+msgid "Wireless backhaul moves the 5G radio of the controller to this channel, and that of a node while it needs it. A move never starts a radar check, so 160 MHz may become 80 MHz; to keep 160 MHz, set the 5G radio itself to this channel. A node must have been connected by cable or fibre once to get the key."
+msgstr "无线回程会把主控的 5G 射频切换到该信道，子节点仅在需要时切换。切换时不会启动雷达检测，因此 160 MHz 可能变为 80 MHz；如需保持 160 MHz，请将 5G 射频本身设置为该信道。子节点必须先通过网线或光纤连接过一次，才能获得密钥。"
 
 msgid "802.11s Backhaul Mesh ID"
 msgstr "802.11s 回程 Mesh ID"
@@ -1714,26 +1615,11 @@ msgstr "新设备配对窗口门控"
 msgid "Only issue wireless credentials to new devices while the pairing window is open; paired agents auto-sync updates (recommended)"
 msgstr "仅在开启配对窗口期间向新设备下发无线凭据；已配对子节点可自动同步配置变更（建议开启）"
 
-msgid "ZTE MarketSign"
-msgstr "中兴市场码 (MarketSign)"
-
-msgid "Strict MarketSign Verification"
-msgstr "严格市场码校验"
-
-msgid "Disabled by default for compatibility with both retail and carrier ZTE devices"
-msgstr "默认关闭，以兼容零售版及运营商版中兴设备"
-
 msgid "Schedule Rules"
 msgstr "定时计划"
 
-msgid "Configure scheduled LED off, Wi-Fi quiet hours, and maintenance reboots (supports overnight ranges)"
-msgstr "配置指示灯定时关闭、Wi-Fi 定时开关与定时重启维护（支持跨午夜时段）"
-
 msgid "MAC Access Control"
 msgstr "MAC 地址访问控制"
-
-msgid "Configure whitelist/blacklist and sync across all Mesh nodes to prevent roaming bypass"
-msgstr "配置黑白名单并同步至各 Mesh 节点，避免被限制终端在节点间漫游绕过"
 
 msgid "Control Mode"
 msgstr "控制模式"
@@ -2016,9 +1902,6 @@ msgstr "实时 802.11r：11k/v 安全避让态"
 msgid "Active BTM Roam Arbitrator"
 msgstr "主动 802.11v 漫游引导"
 
-msgid "Enable proactive Soft/Hard BTM steering (disabling keeps L0 <1ms flush and L1 802.11k neighbor reports active)"
-msgstr "启用多因子温和/保底 BTM 主动引导（关闭后仍完整保留 L0 <1ms 硬件刷表与 L1 802.11k 邻居通告）"
-
 msgid "Anti-Ping-Pong Hysteresis (dB)"
 msgstr "防乒乓迟滞裕量 (dB)"
 
@@ -2072,3 +1955,183 @@ msgstr "确认允许节点“%s”加入？该节点将获得您的 Wi-Fi 名称
 
 msgid "Node allowed; it fetches the Wi-Fi settings within seconds"
 msgstr "已允许该节点加入，几秒内会自动获取 Wi-Fi 设置"
+
+msgid "High"
+msgstr "高"
+
+msgid "Low"
+msgstr "低"
+
+msgid "Default (automatic)"
+msgstr "默认（自动）"
+
+msgid "Not running"
+msgstr "未运行"
+
+msgid "Not set here (keep the setting of the node)"
+msgstr "不在此设置（保持节点自身设置）"
+
+msgid "Partly applied:"
+msgstr "部分设置未生效："
+
+msgid "Power"
+msgstr "功率"
+
+msgid "Saved"
+msgstr "已保存"
+
+msgid "Saved and applied to this unit"
+msgstr "已保存并应用到本机"
+
+msgid "Saved. The node is offline and takes it over when it is back"
+msgstr "已保存。节点当前离线，上线后自动生效"
+
+msgid "Saved. The node takes it over with the next Wi-Fi profile"
+msgstr "已保存。节点会在下次获取 Wi-Fi 配置时生效"
+
+msgid "Sent to the node"
+msgstr "已下发到节点"
+
+msgid "Set to: %s — not applied yet"
+msgstr "设定：%s（尚未生效）"
+
+msgid "Set to: %s — not applied yet: %s"
+msgstr "设定：%s（尚未生效：%s）"
+
+msgid "Set to: %s — not applied: %s"
+msgstr "设定：%s（未生效：%s）"
+
+msgid "Set to: %s — not confirmed by the node"
+msgstr "设定：%s（节点未确认）"
+
+msgid "Starting or waiting for the radar check"
+msgstr "正在启动或等待雷达检测"
+
+msgid "The Wi-Fi of this unit is not managed here: it is an agent, or a wired-only controller."
+msgstr "本机的 Wi-Fi 不在此管理：本机是从节点，或是只做有线的主路由。"
+
+msgid "The firmware of this node is too old to take radio settings from here. Upgrade the node first."
+msgstr "该节点的固件太旧，不能从这里设置射频，请先升级节点。"
+
+msgid "This device does not take radio settings from the controller."
+msgstr "该设备不支持由主路由设置射频。"
+
+msgid "This radio is switched off on the node itself; switch it on there."
+msgstr "该射频是在节点自身上关闭的，请到节点上打开。"
+
+msgid "To set the radios of this slave, first switch on “allow_mf_set” (allow changes of the slave settings) on the Stock FTTR Slaves page. If it is on already, the slave firmware has no such interface."
+msgstr "要设置该从光猫的射频，请先在“原厂从光猫”页打开“允许修改从光猫设置”（allow_mf_set）。如果已打开，说明从光猫固件没有这个接口。"
+
+msgid "not linked to an ONU: the node did not report its serial number"
+msgstr "未关联到光猫：节点没有上报序列号"
+
+msgid "the channel is not possible on this radio"
+msgstr "该射频不能使用这个信道"
+
+msgid "the node could not save it"
+msgstr "节点保存失败"
+
+msgid "the node has no such radio"
+msgstr "节点没有这个射频"
+
+msgid "the node refused it"
+msgstr "节点拒绝"
+
+msgid "the radio carries the wireless backhaul"
+msgstr "该射频正用于无线回程"
+
+msgid "the radio has not reported its channels"
+msgstr "射频还没有报告可用信道"
+
+msgid "the width is not possible on this radio"
+msgstr "该射频不能使用这个频宽"
+
+msgid "Radio Settings Refused"
+msgstr "从猫拒绝了射频设置"
+
+msgid "Settings Not Applied"
+msgstr "设置未生效"
+
+msgid "Wi-Fi Bands"
+msgstr "Wi-Fi 频段开关"
+
+msgid "Applies to this unit and all nodes. To switch a band off on one node only, use the Nodes page."
+msgstr "对本机和所有节点生效。只想关闭某一个节点的频段，请到「节点管理」设置。"
+
+msgid "This band is switched off for all nodes in Quick Setup."
+msgstr "该频段已在「快速设置」中对所有节点关闭。"
+
+msgid "Guests reach the Internet only, not the home network. Runs on this unit only, not on the nodes"
+msgstr "访客只能上网，不能访问家庭网络。仅在本机开启，不下发到子节点"
+
+msgid "Not available: this unit does not route (for example access point mode), so guests could not be kept out of the home network"
+msgstr "不可用：本机没有做路由（例如 AP 模式），无法把访客与家庭网络隔开"
+
+msgid "Names, passphrases and encryption of the main Wi-Fi are also sent to the joined nodes. Hidden name, IoT and guest networks apply to this unit only"
+msgstr "主 Wi-Fi 的名称、密码和加密方式会同时下发到已入网节点；隐藏名称、IoT 和访客网络只对本机生效"
+
+msgid "For old printers and cameras: no Wi-Fi 6/7 on the IoT network and the additional networks. The main Wi-Fi is not changed"
+msgstr "用于老旧打印机和摄像头：IoT 网络和附加网络不使用 Wi-Fi 6/7，主 Wi-Fi 不变"
+
+msgid "Separate 2.4G WPA2-PSK network name for smart home devices without 5G. They are in the home network like all others"
+msgstr "给不支持 5G 的智能家居设备单独一个 2.4G WPA2-PSK 网络名称，设备仍在家庭网络内"
+
+msgid "Up to 4 more network names in the home network, on this unit only"
+msgstr "最多再添加 4 个网络名称，接入家庭网络，仅在本机生效"
+
+msgid "Devices on this network cannot reach each other over Wi-Fi"
+msgstr "连接此网络的设备之间不能通过 Wi-Fi 互相访问"
+
+msgid "No schedule rules configured. Possible are: LEDs off at night, Wi-Fi or guest Wi-Fi off, and a reboot of this unit."
+msgstr "暂未配置定时规则。可设置：夜间关闭指示灯、关闭 Wi-Fi 或访客 Wi-Fi、重启本机。"
+
+msgid "LEDs off (this unit and nodes that support it)"
+msgstr "关闭指示灯（本机和支持的节点）"
+
+msgid "Wi-Fi off (this unit and nodes that support it)"
+msgstr "关闭 Wi-Fi（本机和支持的节点）"
+
+msgid "Guest Wi-Fi off"
+msgstr "关闭访客 Wi-Fi"
+
+msgid "Reboot this unit (start time only)"
+msgstr "重启本机（仅按开始时间）"
+
+msgid "Rules may run past midnight; the day is the one they start on. With the wireless backhaul on, 5G stays on"
+msgstr "规则可跨越午夜，日期以开始当天为准。启用无线回程时 5G 保持开启"
+
+msgid "Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working."
+msgstr "Wi-Fi 正按定时计划关闭，到时自动恢复。有线连接和回程不受影响。"
+
+msgid "Guest Wi-Fi is off by schedule and comes back by itself."
+msgstr "访客 Wi-Fi 正按定时计划关闭，到时自动恢复。"
+
+msgid "LEDs are off by schedule and come back by themselves."
+msgstr "指示灯正按定时计划关闭，到时自动恢复。"
+
+msgid "This unit has not got the time from a time server yet. No rule runs until then."
+msgstr "本机尚未从时间服务器获取时间，在此之前所有规则都不会执行。"
+
+msgid "Disconnect When Steering by Hand"
+msgstr "手动引导时断开终端"
+
+msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
+msgstr "手动把终端引导到别的节点时，如果它自己不切换，就断开它。自动引导只有在终端报告能收到目标节点时才会断开"
+
+msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
+msgstr "请信号弱的终端切换到更好的节点。来回反复切换的终端，20 分钟内不再引导"
+
+msgid "Blacklist (listed clients cannot connect)"
+msgstr "黑名单（名单中的终端不能连接）"
+
+msgid "The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. Nodes of other makers and older firmware do not take it"
+msgstr "名单对本机的所有 Wi-Fi 以及同固件节点的主 Wi-Fi 生效。其他厂商的节点和旧固件节点不接收名单"
+
+msgid "The list is empty"
+msgstr "名单为空"
+
+msgid "Roaming, schedule and MAC list settings saved"
+msgstr "漫游、定时和 MAC 名单设置已保存"
+
+msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
+msgstr "本机的 Wi-Fi 7 MLO 网络不使用名单：被拦截的终端仍能连上它"

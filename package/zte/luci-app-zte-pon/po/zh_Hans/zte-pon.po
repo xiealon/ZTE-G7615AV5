@@ -741,11 +741,11 @@ msgstr "关闭（始终不放行）"
 msgid "FTTR Management VLAN"
 msgstr "FTTR 管理 VLAN"
 
-msgid "Management VLAN provisioned by the FTTR master over OMCI. When accepted, interface pon_mgmt comes up on pon.VID for SSH and LuCI, separate from the user LAN. Any OLT also accepts an operator OLT's management VLAN and starts a DHCP client on it."
-msgstr "FTTR 主光猫通过 OMCI 下发的管理 VLAN。接受后在 pon.VID 上启用接口 pon_mgmt，用于 SSH 和 LuCI 访问，与用户 LAN 隔离。选「任意 OLT」时也会接受运营商 OLT 下发的管理 VLAN，并在其上运行 DHCP 客户端。"
+msgid "Management VLAN provisioned by the FTTR master over OMCI. Auto accepts it only with pon.main.fttr_slave = 1. When accepted, interface pon_mgmt comes up on pon.VID for SSH and LuCI, separate from the user LAN. Any OLT also accepts an operator OLT's management VLAN and starts a DHCP client on it."
+msgstr "FTTR 主光猫通过 OMCI 下发的管理 VLAN。「自动」只在 pon.main.fttr_slave = 1 时接受。接受后在 pon.VID 上启用接口 pon_mgmt，用于 SSH 和 LuCI 访问，与用户 LAN 隔离。选「任意 OLT」时也会接受运营商 OLT 下发的管理 VLAN，并在其上运行 DHCP 客户端。"
 
-msgid "Auto (ZWRT FTTR Master Only)"
-msgstr "自动（仅 ZWRT FTTR 主光猫）"
+msgid "Auto (ZWRT FTTR Master and fttr_slave = 1)"
+msgstr "自动（ZWRT FTTR 主光猫且 fttr_slave = 1）"
 
 msgid "Off (Ignore)"
 msgstr "关闭（忽略）"

@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zx279131-pon-tools
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=2
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
@@ -30,10 +30,13 @@ define Build/Compile
 endef
 
 define Package/zx279131-pon-tools/install
-	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/uci-defaults $(1)/usr/sbin
+	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/uci-defaults $(1)/etc/pon-bob $(1)/usr/sbin
 	$(INSTALL_CONF) ./files/etc/config/pon $(1)/etc/config/pon
 	$(INSTALL_BIN) ./files/etc/init.d/zx279131-pon $(1)/etc/init.d/zx279131-pon
 	$(INSTALL_BIN) ./files/etc/uci-defaults/97-zx279131-pon-enable $(1)/etc/uci-defaults/97-zx279131-pon-enable
+	$(INSTALL_BIN) ./files/etc/uci-defaults/98-zx279131-f4610u-mode $(1)/etc/uci-defaults/98-zx279131-f4610u-mode
+	$(INSTALL_DATA) ./files/etc/pon-bob/BOB_GN28L96_EPON_ZX279131_187.bin $(1)/etc/pon-bob/BOB_GN28L96_EPON_ZX279131_187.bin
+	$(INSTALL_DATA) ./files/etc/pon-bob/BOB_GN28L96_GPON_ZX279131_187.bin $(1)/etc/pon-bob/BOB_GN28L96_GPON_ZX279131_187.bin
 	$(INSTALL_BIN) ./files/usr/sbin/zx279131-pon-mgr $(1)/usr/sbin/zx279131-pon-mgr
 endef
 

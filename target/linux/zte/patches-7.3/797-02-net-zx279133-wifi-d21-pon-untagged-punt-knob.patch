@@ -1,0 +1,109 @@
+From: ZWRT-Mod <dev@zwrt.local>
+Subject: [PATCH] net: zx279133: wifi: add a CPU fallback for untagged PON to Wi-Fi
+
+On a slave bridge with an untagged GPON port, D-21 sends PON ingress to Wi-Fi
+through 4842 in hardware, as stock does. npu.wifi_d21_pon_untagged_punt=Y sends
+it to the CPU instead (PC 1591, br-lan to WOE TX), to compare both paths on a
+running unit. The default N keeps the hardware path and the PPU image.
+
+---
+--- a/drivers/net/ethernet/zte/zx279133-np.c
++++ b/drivers/net/ethernet/zte/zx279133-np.c
+@@ -10686,7 +10686,8 @@ static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
+ 		ut->armed = (u8)ut_idx;
+ 	}
+ 	{
+-		bool want_d21 = false, want_d21_tagged, want_iso;
++		bool want_d21 = false, want_d21_tagged, want_pon_untag_wifi;
++		bool want_iso;
+ 
+ 		memset(d21_prog, 0,
+ 		       sizeof(u64) * ZX279133_PPU_L2BR_D21_WORDS);
+@@ -10765,8 +10766,33 @@ static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
+ 				d21_prog[10] = zx279133_ppu_cbr_raw(1591U, 2U,
+ 								    4U, 1U,
+ 								    0U, true);
+-			d21_prog[11] = zx279133_ppu_jmp_raw(
+-				4842U, ZX279133_PPU_L2BR_D21_PC + 11U);
++			want_pon_untag_wifi = false;
++			if (pon_ok &&
++			    zx279133_wifi_d21_pon_untagged_punt_enabled()) {
++				for (k = 0; k < ZX279133_MAX_L2_PON_BRIDGES; k++) {
++					const struct zx279133_l2br_slot *s =
++						&eth->l2br_slots[k];
++
++					if (s->active && s->has_wifi &&
++					    s->has_pon && s->pon_untagged) {
++						want_pon_untag_wifi = true;
++						break;
++					}
++				}
++			}
++			if (want_pon_untag_wifi) {
++				d21_prog[11] = zx279133_ppu_cbr_raw(
++					1591U, 14U, 0U, 6U,
++					zx279133_pon_hw_port(eth), false);
++				if (!eth->is_zx279132)
++					d21_prog[12] = zx279133_ppu_cbr_raw(
++						1591U, 14U, 0U, 6U, 0U, false);
++				d21_prog[13] = zx279133_ppu_jmp_raw(
++					4842U, ZX279133_PPU_L2BR_D21_PC + 13U);
++			} else {
++				d21_prog[11] = zx279133_ppu_jmp_raw(
++					4842U, ZX279133_PPU_L2BR_D21_PC + 11U);
++			}
+ 			/*
+ 			 * Two or more isolated VAPs in one hardware bridge:
+ 			 * route Wi-Fi egress through zfp-l2b-wifi-iso. With none
+@@ -10788,10 +10814,12 @@ static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
+ 				}
+ 			}
+ 			if (want_iso) {
++				u16 jmp_idx = want_pon_untag_wifi ? 13U : 11U;
++
+ 				zx279133_ppu_l2br_build_iso(iso_prog);
+-				d21_prog[11] = zx279133_ppu_jmp_raw(
++				d21_prog[jmp_idx] = zx279133_ppu_jmp_raw(
+ 					ZFP_L2B_WIFI_ISO_PC,
+-					ZX279133_PPU_L2BR_D21_PC + 11U);
++					ZX279133_PPU_L2BR_D21_PC + jmp_idx);
+ 			}
+ 
+ 			ut->fall_target = ZX279133_PPU_L2BR_D21_PC;
+--- a/drivers/net/ethernet/zte/zx279133-wifi.c
++++ b/drivers/net/ethernet/zte/zx279133-wifi.c
+@@ -206,6 +206,24 @@ bool zx279133_wifi_d21_tagged_enabled(void)
+ 	return READ_ONCE(wifi_d21_tagged);
+ }
+ 
++/*
++ * D-21 on a slave bridge with an untagged GPON port (pon_untagged + Wi-Fi):
++ * N (default, as stock) lets PON ingress to Wi-Fi through D-21 -> 4842 in
++ * hardware; Y sends it to the CPU (PC 1591, br-lan -> WOE TX) as fallback.
++ * A QMG drop (enq_drop) blamed on the hardware path on 2026-12-20 did not
++ * reproduce in a bench A/B: enq_drop stayed at the idle rate either way.
++ */
++static bool wifi_d21_pon_untagged_punt;
++module_param_cb(wifi_d21_pon_untagged_punt, &zx279133_wifi_policy_param_ops,
++		&wifi_d21_pon_untagged_punt, 0644);
++MODULE_PARM_DESC(wifi_d21_pon_untagged_punt,
++		 "D-21: punt untagged-PON ingress to Wi-Fi to the CPU on slave bridges (default: N = hardware path; Y = CPU fallback)");
++
++bool zx279133_wifi_d21_pon_untagged_punt_enabled(void)
++{
++	return READ_ONCE(wifi_d21_pon_untagged_punt);
++}
++
+ /*
+  * Experimental; stock punts isolated Wi-Fi (trap 0x21); not bench-verified.
+  * Own design with no stock counterpart, so it is off by default: with N the
+--- a/drivers/net/ethernet/zte/zx279133-wifi.h
++++ b/drivers/net/ethernet/zte/zx279133-wifi.h
+@@ -308,6 +308,7 @@ bool zx279133_wifi_wmm_qos_enabled(void);
+ bool zx279133_wifi_hairpin_cpu_enabled(void);
+ bool zx279133_wifi_hairpin_punt(bool hairpin_mode, bool mc2uc, bool isolated);
+ bool zx279133_wifi_d21_tagged_enabled(void);
++bool zx279133_wifi_d21_pon_untagged_punt_enabled(void);
+ bool zx279133_wifi_d21_isolated_enabled(void);
+ bool zx279133_wifi_dev_l2_hw_isolated(const struct zx279133_eth *eth,
+ 				      const struct net_device *dev);

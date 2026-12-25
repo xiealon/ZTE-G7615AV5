@@ -24,7 +24,7 @@ let modal = null;
 const ui = { showModal(title, children) { modal = E('div', {}, null); modal.kids.push(E('h4', {}, title)); append(modal, children); return modal; }, hideModal() {} };
 const api = {
 	ensureCss() {}, fmtDbm: v => String(v), opticalFixMark: () => '', fmtUptime: s => String(s),
-	onuWebUrl: () => '',
+	onuWebUrl: () => '', offlineText: r => 'offline ' + r,
 	confirmModal() {}, saveOnu: () => Promise.resolve({}), oltAction: () => Promise.resolve({})
 };
 const view = { extend: o => o };
@@ -39,7 +39,8 @@ check(sinks.length === 0, 'no hostile name reaches innerHTML' + (sinks.length ? 
 check(texts(modal.kids[0]).some(t => t.includes(evil)), 'title shows the name as text');
 
 modal = null;
-mod.openOnuModal({ sn: 'ZTEG00000002', onu_id: -1, unis: [] }, {});
+mod.openOnuModal({ sn: 'ZTEG00000002', onu_id: -1, offline_reason: 'power_off', unis: [] }, {});
 check(texts(modal.kids[0]).some(t => t.includes('ZTEG00000002')), 'title falls back to the SN');
+check(htmlSinks(modal).includes('offline power_off'), 'the reason an offline slave is offline is shown');
 console.log(fails + ' failure(s)');
 process.exit(fails ? 1 : 0);

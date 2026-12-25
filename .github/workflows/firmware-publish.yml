@@ -1,0 +1,72 @@
+name: Publish firmware packages
+
+# Publishes the packages of a finished run of firmware-build.yml as one GitHub pre-release,
+# never marked as latest. Starts by itself when such a run is over, unless the run was
+# cancelled or started without "publish". Packages that failed are named in the notes; after
+# "Re-run failed jobs" the same release gets the missing files.
+# How to use it: docs/build-and-packages/github-actions.md
+
+on:
+  workflow_run:
+    workflows: [Build firmware packages]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Number of the build run (the last part of its address)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Only show the files and the notes, publish nothing'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-publish-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'workflow_dispatch' &&
+       github.event.workflow_run.conclusion != 'cancelled' &&
+       !endsWith(github.event.workflow_run.display_title, '(no release)'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+    steps:
+      - name: Check out the helper scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+          sparse-checkout: .github/firmware
+          persist-credentials: false
+
+      - name: Download the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+          pattern: firmware-*
+          path: packages
+
+      - name: Publish
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          mkdir -p packages
+          python3 ci/.github/firmware/publish.py "$RUN_ID" packages $DRY_RUN
+          [ ! -f release-notes.md ] || cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+          [ ! -d release ] || ls -l release

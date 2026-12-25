@@ -43,6 +43,7 @@
 					"rejoin",
 					"client_action",
 					"node_upgrade",
+					"roompon_apply",
 					"roompon_call",
 					"roompon_result"
 				]

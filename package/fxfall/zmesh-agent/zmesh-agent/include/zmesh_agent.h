@@ -78,8 +78,17 @@ struct zmesh_agent_backend_ops {
 	zmesh_err_t (*sync_neighbors)(const struct zmesh_nr_entry_ir *entries,
 				      size_t count, char *log_buf, size_t log_sz);
 
+	/* 11k, 11v, 11r and mdid as configured now; false: not configured yet */
+	bool (*load_roam)(struct zmesh_intent_ir *out);
+
 	/* apply_intent writes intent->per_band[] to the radios of that band */
 	bool per_band_creds;
+	/* apply_intent writes intent->radio_cfg[], probe_radios reports live values */
+	bool radio_cfg;
+	/* apply_intent writes intent->acl */
+	bool mac_acl;
+	/* Settings that had to wait can be applied now, with ZMESH_BAND_NONE */
+	bool (*radio_cfg_due)(void);
 };
 
 struct zmesh_agent_ctx {
@@ -133,11 +142,17 @@ struct zmesh_agent_ctx {
 	struct zmesh_acl_block_slot           acl_blocks[ZMESH_AGENT_MAX_ACL_BLOCKS];
 	struct zmesh_nr_entry_ir              rx_nr_entries[ZMESH_MAX_NR_ENTRIES];
 	size_t                                rx_nr_count;
+	bool                                  nr_due;     /* hostapd lost the list */
+	uint64_t                              nr_due_ms;  /* when to set it again */
 	char                                  last_log[160];
 
 #ifndef ZMESH_NO_WSC
 	struct zmesh_wsc_session              wsc;
 #endif
+	/* Wireless backhaul settings of the last M2 (none: mode wired) */
+	bool                                  backhaul_capable;
+	bool                                  backhaul_new;
+	struct zmesh_wsc_backhaul             backhaul;
 	uint64_t                              rx_frames;
 	uint64_t                              tx_frames;
 	uint64_t                              wsc_completed;

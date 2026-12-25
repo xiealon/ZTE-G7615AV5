@@ -85,6 +85,7 @@ struct group_v4 {
 	struct in_addr grp;
 	uint32_t down_mask;
 	uint64_t expire_sec[MAX_DOWNLINKS];
+	uint64_t requery_sec[MAX_DOWNLINKS]; /* second query after a leave, 0 = none */
 	bool upstream_joined;
 };
 
@@ -101,6 +102,7 @@ struct group_v6 {
 	struct in6_addr grp;
 	uint32_t down_mask;
 	uint64_t expire_sec[MAX_DOWNLINKS];
+	uint64_t requery_sec[MAX_DOWNLINKS]; /* second query after a leave, 0 = none */
 	bool upstream_joined;
 };
 
@@ -127,6 +129,8 @@ struct pending_v6 {
 struct omc_ctx {
 	char up_name[IFNAMSIZ];
 	int up_ifindex;
+	char igmp_up_name[IFNAMSIZ];
+	int igmp_up_ifindex;
 	vifi_t up_vif4;
 	mifi_t up_mif6;
 
@@ -278,7 +282,7 @@ static void upstream_join_v4(struct omc_ctx *ctx, struct group_v4 *g, bool join)
 		return;
 
 	memset(&gr, 0, sizeof(gr));
-	gr.gr_interface = (uint32_t)ctx->up_ifindex;
+	gr.gr_interface = (uint32_t)ctx->igmp_up_ifindex;
 	sin = (struct sockaddr_in *)&gr.gr_group;
 	sin->sin_family = AF_INET;
 	sin->sin_addr = g->grp;
@@ -291,6 +295,12 @@ static void upstream_join_v4(struct omc_ctx *ctx, struct group_v4 *g, bool join)
 		g->upstream_joined = true;
 	} else if (!join) {
 		g->upstream_joined = false;
+	} else {
+		char gbuf[INET_ADDRSTRLEN];
+
+		inet_ntop(AF_INET, &g->grp, gbuf, sizeof(gbuf));
+		syslog(LOG_WARNING, "MCAST_JOIN_GROUP %s on %s failed: %s",
+		       gbuf, ctx->igmp_up_name, strerror(errno));
 	}
 }
 
@@ -467,6 +477,7 @@ static void handle_downlink_join_v4(struct omc_ctx *ctx, int dl_idx, struct in_a
 	old_mask = g->down_mask;
 	g->down_mask |= (1U << dl_idx);
 	g->expire_sec[dl_idx] = mono_sec() + group_hold_time(ctx);
+	g->requery_sec[dl_idx] = 0;
 
 	if (!g->upstream_joined)
 		upstream_join_v4(ctx, g, true);
@@ -492,10 +503,11 @@ static void handle_downlink_leave_v4(struct omc_ctx *ctx, int dl_idx, struct in_
 			g->used = false;
 		}
 	} else {
-		/* Group-specific query + short last-member timer (3s) */
+		/* Two group-specific queries 1s apart + short last-member timer (3s) */
 		uint64_t short_exp = mono_sec() + 3ULL;
 		if (g->expire_sec[dl_idx] > short_exp)
 			g->expire_sec[dl_idx] = short_exp;
+		g->requery_sec[dl_idx] = mono_sec() + 1ULL;
 		send_igmp_query(ctx, dl_idx, grp, 10); /* 1.0s max resp */
 	}
 }
@@ -642,7 +654,7 @@ static void upstream_join_v6(struct omc_ctx *ctx, struct group_v6 *g, bool join)
 
 	memset(&mr, 0, sizeof(mr));
 	mr.ipv6mr_multiaddr = g->grp;
-	mr.ipv6mr_interface = (unsigned int)ctx->up_ifindex;
+	mr.ipv6mr_interface = (unsigned int)ctx->igmp_up_ifindex;
 	if (setsockopt(ctx->up_sub6_fd, IPPROTO_IPV6,
 		       join ? IPV6_ADD_MEMBERSHIP : IPV6_DROP_MEMBERSHIP,
 		       &mr, sizeof(mr)) == 0) {
@@ -651,6 +663,12 @@ static void upstream_join_v6(struct omc_ctx *ctx, struct group_v6 *g, bool join)
 		g->upstream_joined = true;
 	} else if (!join) {
 		g->upstream_joined = false;
+	} else {
+		char gbuf[INET6_ADDRSTRLEN];
+
+		inet_ntop(AF_INET6, &g->grp, gbuf, sizeof(gbuf));
+		syslog(LOG_WARNING, "IPV6_ADD_MEMBERSHIP %s on %s failed: %s",
+		       gbuf, ctx->igmp_up_name, strerror(errno));
 	}
 }
 
@@ -895,6 +913,7 @@ static void handle_downlink_join_v6(struct omc_ctx *ctx, int dl_idx,
 	uint32_t old_mask = g->down_mask;
 	g->down_mask |= (1U << dl_idx);
 	g->expire_sec[dl_idx] = mono_sec() + group_hold_time(ctx);
+	g->requery_sec[dl_idx] = 0;
 	if (!g->upstream_joined)
 		upstream_join_v6(ctx, g, true);
 	if (g->down_mask != old_mask) {
@@ -921,6 +940,7 @@ static void handle_downlink_leave_v6(struct omc_ctx *ctx, int dl_idx,
 		uint64_t short_exp = mono_sec() + 3ULL;
 		if (g->expire_sec[dl_idx] > short_exp)
 			g->expire_sec[dl_idx] = short_exp;
+		g->requery_sec[dl_idx] = mono_sec() + 1ULL;
 		if (!ctx->downs[dl_idx].has_addr6_ll)
 			fetch_iface_ipv6_ll(ctx->downs[dl_idx].name,
 					    &ctx->downs[dl_idx].addr6_ll,
@@ -1026,8 +1046,8 @@ static void write_status_json(struct omc_ctx *ctx)
 		if (ctx->groups6[i].used && ctx->groups6[i].down_mask != 0)
 			active_grp++;
 
-	fprintf(fp, "{\"running\":true,\"pid\":%d,\"uptime\":%" PRIu64 ",\"uplink\":\"%s\",\"downlinks\":[",
-		(int)getpid(), now - ctx->start_mono, ctx->up_name);
+	fprintf(fp, "{\"running\":true,\"pid\":%d,\"uptime\":%" PRIu64 ",\"uplink\":\"%s\",\"igmp_uplink\":\"%s\",\"downlinks\":[",
+		(int)getpid(), now - ctx->start_mono, ctx->up_name, ctx->igmp_up_name);
 	for (int i = 0; i < ctx->num_downs; i++)
 		fprintf(fp, "%s\"%s\"", i > 0 ? "," : "", ctx->downs[i].name);
 	fprintf(fp, "],\"igmp_version\":%d,\"quickleave\":%s,\"ipv6_enabled\":%s,\"groups\":[",
@@ -1142,8 +1162,14 @@ static void on_periodic_tick(struct omc_ctx *ctx)
 			continue;
 		uint32_t old_mask = g->down_mask;
 		for (int d = 0; d < ctx->num_downs; d++) {
-			if ((g->down_mask & (1U << d)) && now >= g->expire_sec[d])
+			if (!(g->down_mask & (1U << d)))
+				continue;
+			if (now >= g->expire_sec[d]) {
 				g->down_mask &= ~(1U << d);
+			} else if (g->requery_sec[d] && now >= g->requery_sec[d]) {
+				g->requery_sec[d] = 0;
+				send_igmp_query(ctx, d, g->grp, 10);
+			}
 		}
 		if (g->down_mask != old_mask) {
 			sync_group_mfcs_v4(ctx, g);
@@ -1168,8 +1194,14 @@ static void on_periodic_tick(struct omc_ctx *ctx)
 			continue;
 		uint32_t old_mask = g->down_mask;
 		for (int d = 0; d < ctx->num_downs; d++) {
-			if ((g->down_mask & (1U << d)) && now >= g->expire_sec[d])
+			if (!(g->down_mask & (1U << d)))
+				continue;
+			if (now >= g->expire_sec[d]) {
 				g->down_mask &= ~(1U << d);
+			} else if (g->requery_sec[d] && now >= g->requery_sec[d]) {
+				g->requery_sec[d] = 0;
+				send_mld_query(ctx, d, &g->grp, 1000);
+			}
 		}
 		if (g->down_mask != old_mask) {
 			sync_group_mfcs_v6(ctx, g);
@@ -1353,10 +1385,13 @@ int main(int argc, char **argv)
 	ctx.robustness = 2;
 	ctx.status_path = "/var/run/zte-iptv-omcproxy/status.json";
 
-	while ((opt = getopt(argc, argv, "u:d:q:r:s:6:L2h")) != -1) {
+	while ((opt = getopt(argc, argv, "u:g:d:q:r:s:6:L2h")) != -1) {
 		switch (opt) {
 		case 'u':
 			snprintf(ctx.up_name, sizeof(ctx.up_name), "%s", optarg);
+			break;
+		case 'g':
+			snprintf(ctx.igmp_up_name, sizeof(ctx.igmp_up_name), "%s", optarg);
 			break;
 		case 'd':
 			if (ctx.num_downs < MAX_DOWNLINKS) {
@@ -1393,7 +1428,7 @@ int main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr,
-				"Usage: %s -u <uplink> -d <downlink> [-d <dl2> ...] [-L] [-2] [-6 scope] [-q sec] [-r rob] [-s status.json]\n",
+				"Usage: %s -u <uplink> [-g <igmp_uplink>] -d <downlink> [-d <dl2> ...] [-L] [-2] [-6 scope] [-q sec] [-r rob] [-s status.json]\n",
 				argv[0]);
 			return 1;
 		}
@@ -1413,6 +1448,17 @@ int main(int argc, char **argv)
 	if (ctx.up_ifindex <= 0) {
 		syslog(LOG_ERR, "Uplink interface %s does not exist", ctx.up_name);
 		return 1;
+	}
+	if (ctx.igmp_up_name[0]) {
+		ctx.igmp_up_ifindex = (int)if_nametoindex(ctx.igmp_up_name);
+		if (ctx.igmp_up_ifindex <= 0) {
+			syslog(LOG_ERR, "IGMP uplink interface %s does not exist",
+			       ctx.igmp_up_name);
+			return 1;
+		}
+	} else {
+		snprintf(ctx.igmp_up_name, sizeof(ctx.igmp_up_name), "%s", ctx.up_name);
+		ctx.igmp_up_ifindex = ctx.up_ifindex;
 	}
 	for (int i = 0; i < ctx.num_downs; i++) {
 		ctx.downs[i].ifindex = (int)if_nametoindex(ctx.downs[i].name);
@@ -1446,8 +1492,8 @@ int main(int argc, char **argv)
 	ctx.next_query_sec = ctx.start_mono;
 	write_status_json(&ctx);
 
-	syslog(LOG_INFO, "Started pure-fw4 multicast proxy: uplink=%s downlinks=%d igmpv%d quickleave=%d",
-	       ctx.up_name, ctx.num_downs, ctx.force_igmpv2 ? 2 : 3, ctx.quickleave ? 1 : 0);
+	syslog(LOG_INFO, "Started pure-fw4 multicast proxy: uplink=%s igmp_uplink=%s downlinks=%d igmpv%d quickleave=%d",
+	       ctx.up_name, ctx.igmp_up_name, ctx.num_downs, ctx.force_igmpv2 ? 2 : 3, ctx.quickleave ? 1 : 0);
 
 	struct epoll_event events[8];
 	while (!g_stop) {

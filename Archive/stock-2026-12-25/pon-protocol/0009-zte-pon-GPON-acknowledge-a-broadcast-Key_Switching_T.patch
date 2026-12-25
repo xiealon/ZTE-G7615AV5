@@ -1,0 +1,331 @@
+From c66a42f6c13e9808ee7044975b5039352916fde7 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:49:29 +0800
+Subject: [PATCH 09/10] zte: pon: GPON: acknowledge a broadcast
+ Key_Switching_Time with our ONU-ID
+
+The acknowledge carried 0xff from the broadcast, stock puts the own ONU-ID
+there.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ...-zx279133-gpon-dual-bob-and-omci-crc.patch | 72 ++++++++++---------
+ 1 file changed, 37 insertions(+), 35 deletions(-)
+
+diff --git a/target/linux/zte/patches-7.3/738-net-zx279133-gpon-dual-bob-and-omci-crc.patch b/target/linux/zte/patches-7.3/738-net-zx279133-gpon-dual-bob-and-omci-crc.patch
+index 2f35c9829e..608cef0d83 100644
+--- a/target/linux/zte/patches-7.3/738-net-zx279133-gpon-dual-bob-and-omci-crc.patch
++++ b/target/linux/zte/patches-7.3/738-net-zx279133-gpon-dual-bob-and-omci-crc.patch
+@@ -2070,7 +2070,7 @@ zte_gpon.ko and np.ko:
+  				if ((flags & 0x3U) != 0x3U) {
+  					u32 pwr = readl(pon->pon_base + 0x98064);
+  
+-@@ -5518,110 +6421,346 @@
++@@ -5518,110 +6421,348 @@
+  					writel(((pre_frames & 0x1fU) << 16) |
+  					       (pre_rem & 0xffffU),
+  					       pon->pon_base + 0x94024);
+@@ -2441,8 +2441,10 @@ zte_gpon.ko and np.ko:
+ +				v = readl(pon->pon_base + 0x880e4);
+ +				writel((v & ~0x7fffffffU) | BIT(30) | swt,
+ +				       pon->pon_base + 0x880e4);
+-+				zx279133_pon_gpon_send_ack(pon, dst_id, msg_id,
+-+							   content);
+++				/* Own ONU-ID, also when it came to all ONUs */
+++				zx279133_pon_gpon_send_ack(pon,
+++							   (u8)pon->pon_onu_id,
+++							   msg_id, content);
+ +				break;
+ +			}
+ +			case 0x14: { /* Extended_Burst_Length (ITU-T G.984.3 §9.2.3.20; OEM: O3-O5) */
+@@ -2488,7 +2490,7 @@ zte_gpon.ko and np.ko:
+  			default:
+  				break;
+  			}
+-@@ -5640,6 +6779,43 @@
++@@ -5640,6 +6781,43 @@
+  			if (hw_state == 5 &&
+  			    pon->omci_configured_onu_id != hw_id)
+  				zx279133_pon_init_omci_fifo(pon);
+@@ -2532,7 +2534,7 @@ zte_gpon.ko and np.ko:
+  		}
+  	}
+  }
+-@@ -5668,6 +6844,9 @@
++@@ -5668,6 +6846,9 @@
+  	    zx279133_pon_activation_allowed(pon)) {
+  		unsigned long flags;
+  		u32 target_mask, still_asserted = 0;
+@@ -2542,7 +2544,7 @@ zte_gpon.ko and np.ko:
+  
+  		zx279133_pon_poll_xgmac(pon);
+  		zx279133_pon_poll_gpon_epon(pon);
+-@@ -5841,6 +7020,14 @@
++@@ -5841,6 +7022,14 @@
+  		ret = zx279133_pon_hw_init(pon, target_mode, force);
+  	WRITE_ONCE(pon->reinit_in_progress, false);
+  	if (!ret) {
+@@ -2557,7 +2559,7 @@ zte_gpon.ko and np.ko:
+  		zx279133_pon_apply_irq_mask(pon);
+  		if (pon->ndev && netif_running(pon->ndev))
+  			netif_tx_wake_all_queues(pon->ndev);
+-@@ -6541,7 +7728,7 @@
++@@ -6541,7 +7730,7 @@
+  	memcpy(info->pon_tag, pon->pon_tag, sizeof(info->pon_tag));
+  
+  	topcrm_ok = eth && eth->hardware_prepared;
+@@ -2566,7 +2568,7 @@ zte_gpon.ko and np.ko:
+  	xgmac = pon->pon_mode == ZTE_PON_MODE_XGPON ||
+  		pon->pon_mode == ZTE_PON_MODE_XGSPON;
+  
+-@@ -6549,7 +7736,13 @@
++@@ -6549,7 +7738,13 @@
+  		gate44 = readl(pon->topcrm_base + 0x44);
+  		gate48 = readl(pon->topcrm_base + 0x48);
+  	}
+@@ -2581,7 +2583,7 @@ zte_gpon.ko and np.ko:
+  		    (readl(pon->topcrm_base + 0x70) & GENMASK(1, 0)) == GENMASK(1, 0);
+  	pon_ok = info->initialized && (gate48 & BIT(2));
+  
+-@@ -6584,11 +7777,13 @@
++@@ -6584,11 +7779,13 @@
+  					!(sync_reg & BIT(4)) &&
+  					((rx_stat & (BIT(1) | BIT(0))) == BIT(1)));
+  			if (pon->pon_onu_id < 0x3fe) {
+@@ -2597,7 +2599,7 @@ zte_gpon.ko and np.ko:
+  				pon->last_ugem_c4 = omcc_c4;
+  				pon->last_ugem_c8 = omcc_c8;
+  			} else {
+-@@ -6602,6 +7797,20 @@
++@@ -6602,6 +7799,20 @@
+  			info->ds_synced = (serdes_ok && !info->rx_los &&
+  					   info->cdr_locked &&
+  					   !(rx_st & BIT(4))) ? 1 : 0;
+@@ -2618,7 +2620,7 @@ zte_gpon.ko and np.ko:
+  		} else if (pon->pon_mode == ZTE_PON_MODE_10GEPON_SYM ||
+  			   pon->pon_mode == ZTE_PON_MODE_10GEPON_ASYM) {
+  			u32 dn_sync = readl(pon->pon_base + 0x200804);
+-@@ -6927,6 +8136,8 @@
++@@ -6927,6 +8138,8 @@
+  	}
+  
+  	if (zx279133_pon_mmio_ready(pon)) {
+@@ -2627,7 +2629,7 @@ zte_gpon.ko and np.ko:
+  		u32 omcc_c4 = pon->last_ugem_c4;
+  		u32 omcc_c8 = pon->last_ugem_c8;
+  		u16 omcc_id = pon->last_omcc_onu_id;
+-@@ -6936,8 +8147,8 @@
++@@ -6936,8 +8149,8 @@
+  		zx279133_pon_bind_stat_monitors(pon);
+  		if (!zx279133_pon_mode_is_epon(pon->pon_mode) &&
+  		    pon->pon_onu_id < 0x3fe) {
+@@ -2638,7 +2640,7 @@ zte_gpon.ko and np.ko:
+  						      &omcc_c4, &omcc_c8);
+  			pon->last_omcc_onu_id = omcc_id;
+  			pon->last_ugem_c4 = omcc_c4;
+-@@ -6948,20 +8159,22 @@
++@@ -6948,20 +8161,22 @@
+  		s[93] = readl(pon->pon_base + 0x44);
+  		s[94] = readl(pon->pon_base + 0x80);
+  
+@@ -2675,7 +2677,7 @@ zte_gpon.ko and np.ko:
+  
+  		s[107] = readl(pon->pon_base + 0x140108);
+  		s[108] = readl(pon->pon_base + 0x140140);
+-@@ -6969,18 +8182,20 @@
++@@ -6969,18 +8184,20 @@
+  		s[110] = readl(pon->pon_base + 0x140148);
+  		s[111] = readl(pon->pon_base + 0x14014c);
+  
+@@ -2708,7 +2710,7 @@ zte_gpon.ko and np.ko:
+  
+  		s[123] = readl(pon->pon_base + 0x140308);
+  		s[124] = readl(pon->pon_base + 0x140340);
+-@@ -6992,17 +8207,19 @@
++@@ -6992,17 +8209,19 @@
+  		s[129] = omcc_c8;
+  		s[130] = omcc_id;
+  
+@@ -2739,7 +2741,7 @@ zte_gpon.ko and np.ko:
+  			int ts = zx279133_pon_find_gem_mon_slot(pon, 0x5a25c, omcc_id);
+  			int rs = zx279133_pon_find_gem_mon_slot(pon, 0x59040, omcc_id);
+  
+-@@ -7019,18 +8236,24 @@
++@@ -7019,18 +8238,24 @@
+  			s[146] = (u32)-1;
+  		}
+  
+@@ -2770,7 +2772,7 @@ zte_gpon.ko and np.ko:
+  
+  			df->alloc_id = pon->flows[i].alloc_id;
+  			df->gem_id = pon->flows[i].gem_id;
+-@@ -7175,7 +8398,9 @@
++@@ -7175,7 +8400,9 @@
+  		zx279133_format_l2br_lan_ports_rcu(eth, src, dst->lan_ports,
+  						   sizeof(dst->lan_ports));
+  
+@@ -2781,7 +2783,7 @@ zte_gpon.ko and np.ko:
+  			int ts = zx279133_pon_find_gem_mon_slot(
+  				pon, 0x5a25c, src->gem_id);
+  			int rs = zx279133_pon_find_gem_mon_slot(
+-@@ -7510,6 +8735,52 @@
++@@ -7510,6 +8737,52 @@
+  		break;
+  	}
+  
+@@ -2834,7 +2836,7 @@ zte_gpon.ko and np.ko:
+  	default:
+  		ret = -ENOTTY;
+  		break;
+-@@ -7544,8 +8815,14 @@
++@@ -7544,8 +8817,14 @@
+  	mutex_lock(&pon->eth->datapath_lock);
+  	regid_set = pon->pon_regid[0] != '\0';
+  	if (zx279133_pon_mmio_ready(pon)) {
+@@ -2851,7 +2853,7 @@ zte_gpon.ko and np.ko:
+  	}
+  	len = sysfs_emit(buf,
+  			 "irq=%d\n"
+-@@ -7677,6 +8954,17 @@
++@@ -7677,6 +8956,17 @@
+  	seq_printf(m, "pon_tag=%08x%08x\n",
+  		   get_unaligned_be32(&info.pon_tag[0]),
+  		   get_unaligned_be32(&info.pon_tag[4]));
+@@ -2869,7 +2871,7 @@ zte_gpon.ko and np.ko:
+  	mutex_unlock(&eth->datapath_lock);
+  	return 0;
+  }
+-@@ -7822,21 +9110,28 @@
++@@ -7822,21 +9112,28 @@
+  	}
+  
+  	if (zx279133_pon_mmio_ready(pon)) {
+@@ -2901,7 +2903,7 @@ zte_gpon.ko and np.ko:
+  		seq_printf(m, "pon_top_040_044_080=%08x/%08x/%08x\n",
+  			   readl(pon->pon_base + 0x40),
+  			   readl(pon->pon_base + 0x44),
+-@@ -7907,42 +9202,59 @@
++@@ -7907,42 +9204,59 @@
+  				   readl(pon->pon_base + 0x98004),
+  				   readl(pon->pon_base + 0x980e8),
+  				   readl(pon->pon_base + 0x980f4));
+@@ -2991,7 +2993,7 @@ zte_gpon.ko and np.ko:
+  		seq_printf(m, "pon_sta_rx_308_340_344_348_34c=%u/%u/%u/%u/%u\n",
+  			   readl(pon->pon_base + 0x140308),
+  			   readl(pon->pon_base + 0x140340),
+-@@ -7951,40 +9263,63 @@
++@@ -7951,40 +9265,63 @@
+  			   readl(pon->pon_base + 0x14034c));
+  		seq_printf(m, "ugem_omcc_tx_raw=0x%08x/0x%08x (onu_id=%u)\n",
+  			   omcc_c4, omcc_c8, omcc_id);
+@@ -3088,7 +3090,7 @@ zte_gpon.ko and np.ko:
+  
+  			seq_printf(m, "flow[%u]=alloc:%u gem:%u uni:%u ani:%u act:%u tcont:%u mc:%u aes:%u ugem_tx[%d]:%u/%u/%u/%u drsmt_rx[%d]:%u/%u\n",
+  				   i, pon->flows[i].alloc_id,
+-@@ -8189,6 +9524,14 @@
++@@ -8189,6 +9526,14 @@
+  		if (zx279133_pon_mmio_ready(pon)) {
+  			if (pon->pon_mode == ZTE_PON_MODE_GPON)
+  				zx279133_pon_gpon_set_tx_enable(pon, false);
+@@ -3103,7 +3105,7 @@ zte_gpon.ko and np.ko:
+  			writel(0x000001ff, pon->pon_base + 0x280054);
+  			writel(0x00000000, pon->pon_base + 0x280000);
+  		}
+-@@ -8215,6 +9558,28 @@
++@@ -8215,6 +9560,28 @@
+  	mutex_unlock(&pon->config_lock);
+  }
+  
+@@ -3132,7 +3134,7 @@ zte_gpon.ko and np.ko:
+  static int zx279133_pon_probe(struct platform_device *pdev)
+  {
+  	struct device *dev = &pdev->dev;
+-@@ -8222,6 +9587,7 @@
++@@ -8222,6 +9589,7 @@
+  	struct zx279133_pon *pon;
+  	struct net_device *ndev;
+  	u8 addr[ETH_ALEN];
+@@ -3140,7 +3142,7 @@ zte_gpon.ko and np.ko:
+  	int ret;
+  
+  	if (!service || !service->ops)
+-@@ -8242,16 +9608,23 @@
++@@ -8242,16 +9610,23 @@
+  	if (!pon->rx_ring)
+  		return -ENOMEM;
+  
+@@ -3165,7 +3167,7 @@ zte_gpon.ko and np.ko:
+  	if (IS_ERR(pon->txp))
+  		return dev_err_probe(dev, PTR_ERR(pon->txp),
+  				     "cannot request TX power GPIO\n");
+-@@ -8259,6 +9632,57 @@
++@@ -8259,6 +9634,57 @@
+  	if (IS_ERR(pon->opsd))
+  		return dev_err_probe(dev, PTR_ERR(pon->opsd),
+  				     "cannot request signal detect GPIO\n");
+@@ -3223,7 +3225,7 @@ zte_gpon.ko and np.ko:
+  
+  	pon->is_zx279132 = of_device_is_compatible(dev->of_node,
+  						   "zte,zx279132-pon") ||
+-@@ -8311,8 +9735,11 @@
++@@ -8311,8 +9737,11 @@
+  	pon->last_loid_auth_status = 0xff;
+  	INIT_DELAYED_WORK(&pon->pon_work, zx279133_pon_work_fn);
+  
+@@ -3237,7 +3239,7 @@ zte_gpon.ko and np.ko:
+  
+  	ndev = alloc_etherdev_mqs(sizeof(struct zx279133_pon *),
+  				  ZX279133_CPU_TX_QUEUES,
+-@@ -8397,9 +9824,9 @@
++@@ -8397,9 +9826,9 @@
+  
+  	pon->irq = platform_get_irq_optional(pdev, 0);
+  	mutex_lock(&pon->eth->datapath_lock);
+@@ -3249,7 +3251,7 @@ zte_gpon.ko and np.ko:
+  		zx279133_pon_hw_init(pon, pon->pon_mode, false);
+  	if (pon->irq > 0) {
+  		int irq_ret = request_irq(pon->irq, zx279133_pon_irq,
+-@@ -8425,6 +9852,7 @@
++@@ -8425,6 +9854,7 @@
+  	if (ret) {
+  		dev_err(dev, "failed to register /dev/zte-pon (%d)\n", ret);
+  		zx279133_pon_quiesce(pon);
+@@ -3257,7 +3259,7 @@ zte_gpon.ko and np.ko:
+  		down_write(&g_zte_pon_rwsem);
+  		WRITE_ONCE(g_zx279133_pon, NULL);
+  		up_write(&g_zte_pon_rwsem);
+-@@ -8454,8 +9882,8 @@
++@@ -8454,8 +9884,8 @@
+  				    &zx279133_pon_control_fops);
+  	}
+  #endif
+@@ -3268,7 +3270,7 @@ zte_gpon.ko and np.ko:
+  	return 0;
+  }
+  
+-@@ -8463,8 +9891,10 @@
++@@ -8463,8 +9893,10 @@
+  {
+  	struct zx279133_pon *pon = platform_get_drvdata(pdev);
+  
+@@ -3280,7 +3282,7 @@ zte_gpon.ko and np.ko:
+  }
+  
+  static void zx279133_pon_remove(struct platform_device *pdev)
+-@@ -8475,6 +9905,7 @@
++@@ -8475,6 +9907,7 @@
+  		return;
+  
+  	zx279133_pon_quiesce(pon);
+@@ -3288,7 +3290,7 @@ zte_gpon.ko and np.ko:
+  	if (pon->misc_registered) {
+  		misc_deregister(&pon->miscdev);
+  		pon->misc_registered = false;
+-@@ -8517,6 +9948,7 @@
++@@ -8517,6 +9950,7 @@
+  		pon->wq = NULL;
+  	}
+  
+-- 
+2.53.0.windows.2
+

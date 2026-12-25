@@ -30,6 +30,7 @@ ZTE_Z500_COMMON_PACKAGES := \
 	wpad-basic-mbedtls \
 	nand-utils \
 	ubi-utils \
+	zmesh-agent \
 	luci-light \
 	luci-app-package-manager \
 	luci-theme-design \

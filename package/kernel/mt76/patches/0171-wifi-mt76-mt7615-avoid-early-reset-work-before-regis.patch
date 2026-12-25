@@ -12,7 +12,7 @@ interrupt, and ignore reset_work until the device has been registered.
 
 --- a/mt7615/pci_mac.c
 +++ b/mt7615/pci_mac.c
-@@ -210,6 +210,11 @@ void mt7615_mac_reset_work(struct work_struct *work)
+@@ -209,6 +209,11 @@ void mt7615_mac_reset_work(struct work_struct *work)
  	ext_phy = dev->mt76.phys[MT_BAND1];
  	phy2 = ext_phy ? ext_phy->priv : NULL;
  

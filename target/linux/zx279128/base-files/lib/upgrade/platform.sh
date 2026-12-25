@@ -2,24 +2,48 @@
 
 PART_NAME=firmware
 REQUIRE_IMAGE_METADATA=1
+# stage2 switches to a RAM rootfs before running platform_check_image() and
+# platform_do_upgrade(); copy the helpers not present in the default RAMFS list.
+RAMFS_COPY_BIN="sha256sum mktemp head nanddump"
 
 #   - ZTE ZXHN Z500 (zte,zxhn-z500): single sysupgrade tar carrying the raw
 #     mtd8 kernel2 payload, mtd9 openwrt squashfs and mtd13 vendor_header;
-#     written rootfs -> kernel2 -> vendor_header with read-back checks while
+#     written kernel2 -> rootfs -> vendor_header with read-back checks while
 #     Bootloader, kernel1, rootfs_data, slot_b and slot_c are left untouched.
 # ZTE ZXHN Z500 (ZX279128S): raw NAND with a legacy uImage in mtd8 "kernel2"
 # and a squashfs in mtd9 "openwrt".  A single sysupgrade tar carries the full
 # 0x380000-byte kernel2 payload (32-byte ZTE slot marker + uImage), the squashfs
 # root and the 512-byte mtd13 "vendor_header" whose +0x3c field is the crc32
-# U-Boot checks against kernel2.  Write rootfs -> kernel2 -> vendor_header so a
-# power cut before the header write leaves the old header (and thus the stock
-# slot fallback) intact.  Bootloader, kernel1, rootfs_data, slot_b and slot_c
+# U-Boot checks against kernel2.  Write kernel2 -> rootfs -> vendor_header:
+# after kernel2 is written the old header still carries the previous CRC, so
+# any reset before the final vendor_header write makes U-Boot reject the trial
+# slot and fall back to the stock slot instead of booting a mismatched
+# kernel/rootfs pair.  Bootloader, kernel1, rootfs_data, slot_b and slot_c
 # are never written.
 ZTE_Z500_BOARD_DIR="sysupgrade-zte_zxhn-z500"
 ZTE_Z500_KERNEL_SIZE=$((0x380000))
 ZTE_Z500_ROOT_MAX=$((0x800000))
 ZTE_Z500_VHDR_SIZE=512
 ZTE_Z500_TMPDIR="/tmp/zx500-upgrade"
+
+ZTE_Z500_KERNEL_CRC_LEN=$((0x37fdcc))
+
+# Same write-permission check as target/linux/zte/base-files/lib/upgrade/platform.sh.
+zte_mtd_is_writeable() {
+	local idx="$1" flags
+
+	[ -n "$idx" ] && [ -r "/sys/class/mtd/mtd${idx}/flags" ] || return 1
+	flags="$(cat "/sys/class/mtd/mtd${idx}/flags" 2>/dev/null)"
+	[ -n "$flags" ] && [ $(( flags & 0x400 )) -ne 0 ]
+}
+
+# gzip's trailer stores the IEEE/zlib CRC32 of its input in little-endian
+# byte order, matching the on-flash vendor_header fields.  BusyBox gzip is
+# always present in the base rootfs, so this avoids a separate crc32 applet.
+zte_z500_crc32_pipe() {
+	gzip -c | tail -c 8 | dd bs=1 count=4 2>/dev/null | \
+		hexdump -v -n 4 -e '1/1 "%02x"'
+}
 
 zte_z500_check_part() {
 	local name="$1" want_size="$2" want_ofs="$3"
@@ -86,6 +110,7 @@ zte_z500_tar_hex() {
 zte_z500_check_image() {
 	local img="$1"
 	local cmd ftype ksz kmagic umagic rsz rtype vsz vmagic vklen
+	local vtmp k_crc hcrc1 hcrc2 v_crc
 
 	zte_z500_check_layout || {
 		v "ZXHN Z500: flash layout is not the 14-MTD kernel2/openwrt layout; refusing"
@@ -169,6 +194,50 @@ zte_z500_check_image() {
 		v "ZXHN Z500: vendor_header kernel CRC length is not 0x37fdcc (${vklen:-missing})"
 		return 1
 	fi
+
+
+	# Verify the payload CRCs before accepting the image.  +0x3c is
+	# crc32(kernel2[0x20 : 0x20 + 0x37fdcc]); +0xa4 and +0x1fc are the
+	# header CRCs over the first 0xa4 and 0x1fc bytes.
+	vtmp="$(mktemp /tmp/zx500-vhdr.XXXXXX)" || {
+		v "ZXHN Z500: cannot create temporary file for CRC validation"
+		return 1
+	}
+	if ! ($cmd < "$img" | tar xOf - "$ZTE_Z500_BOARD_DIR/vendor_header" > "$vtmp" 2>/dev/null); then
+		rm -f "$vtmp"
+		v "ZXHN Z500: cannot extract vendor_header for CRC validation"
+		return 1
+	fi
+
+	v_crc="$(dd if="$vtmp" bs=1 skip=60 count=4 2>/dev/null | \
+		hexdump -v -n 4 -e '1/1 "%02x"')"
+	k_crc="$( ($cmd < "$img" | tar xOf - "$ZTE_Z500_BOARD_DIR/kernel" 2>/dev/null | \
+		tail -c +33 | head -c "$ZTE_Z500_KERNEL_CRC_LEN" | \
+		zte_z500_crc32_pipe) 2>/dev/null )"
+	if [ -z "$k_crc" ] || [ "$k_crc" != "$v_crc" ]; then
+		rm -f "$vtmp"
+		v "ZXHN Z500: kernel2 CRC32 $k_crc does not match vendor_header $v_crc"
+		return 1
+	fi
+
+	hcrc1="$(head -c 164 "$vtmp" | zte_z500_crc32_pipe)"
+	v_crc="$(dd if="$vtmp" bs=1 skip=164 count=4 2>/dev/null | \
+		hexdump -v -n 4 -e '1/1 "%02x"')"
+	if [ "$hcrc1" != "$v_crc" ]; then
+		rm -f "$vtmp"
+		v "ZXHN Z500: vendor_header CRC1 $hcrc1 does not match $v_crc"
+		return 1
+	fi
+
+	hcrc2="$(head -c 508 "$vtmp" | zte_z500_crc32_pipe)"
+	v_crc="$(dd if="$vtmp" bs=1 skip=508 count=4 2>/dev/null | \
+		hexdump -v -n 4 -e '1/1 "%02x"')"
+	if [ "$hcrc2" != "$v_crc" ]; then
+		rm -f "$vtmp"
+		v "ZXHN Z500: vendor_header CRC2 $hcrc2 does not match $v_crc"
+		return 1
+	fi
+	rm -f "$vtmp"
 
 	return 0
 }
@@ -270,15 +339,17 @@ zte_z500_do_upgrade() {
 	rsha="$(sha256sum "$rtmp" | cut -d' ' -f1)"
 	vsha="$(sha256sum "$vtmp" | cut -d' ' -f1)"
 
-	# 1. rootfs first (mtd9 openwrt).  A reset before the kernel is written
-	#    still boots the old kernel2 with the new squashfs.
-	zte_z500_write_part openwrt "$ZTE_Z500_RMTD" "$rtmp" "$rsz" "$rsha" || \
-		zte_z500_hold "writing rootfs (mtd$ZTE_Z500_RMTD openwrt) failed"
-
-	# 2. kernel2 second (mtd8).  Its CRC no longer matches the old vendor
-	#    header, so a reset before step 3 makes U-Boot reject the trial slot.
+	# 1. kernel2 first (mtd8).  Once it is written, its CRC no longer
+	#    matches the old vendor header, so a reset before step 3 makes
+	#    U-Boot reject the trial slot and fall back to the stock slot.
 	zte_z500_write_part kernel2 "$ZTE_Z500_KMTD" "$ktmp" "$ZTE_Z500_KERNEL_SIZE" "$ksha" || \
 		zte_z500_hold "writing kernel2 (mtd$ZTE_Z500_KMTD) failed"
+
+	# 2. rootfs second (mtd9 openwrt).  The old vendor header still rejects
+	#    the new kernel, so a power cut here cannot boot a new rootfs with
+	#    the old kernel.
+	zte_z500_write_part openwrt "$ZTE_Z500_RMTD" "$rtmp" "$rsz" "$rsha" || \
+		zte_z500_hold "writing rootfs (mtd$ZTE_Z500_RMTD openwrt) failed"
 
 	# 3. vendor_header last (mtd13): commits the kernel2 CRC atomically.
 	zte_z500_write_part vendor_header "$ZTE_Z500_VMTD" "$vtmp" "$ZTE_Z500_VHDR_SIZE" "$vsha" || \

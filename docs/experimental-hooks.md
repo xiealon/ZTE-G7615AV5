@@ -21,8 +21,7 @@
 | 路由组播硬件复制 `zfp-mcast-route` | 751 | `npu.mcast_route_hw`（0） | Zone E2A `11680..11703`；OEM `PC 1662`、`1837` 挂钩，`PC 1714` 改 clr=1 | 未实机验证，默认不启用，仅展示接口 |
 | 6in4 / 6rd 双向硬件转发 `zfp-6in4` | 762 + 763 | `nf_flow_table.hw_6in4`（N）+ `fnoffload.tun_6in4_offload`（N，仅 ZX279133） | Zone E2A `11448..11563`（登记 `11448..11575`）；挂钩 `PC 42`、`591`、`288`、`5718` | 未实机验证，默认不启用，仅展示接口 |
 | USB WAN 经 vport 47 直出 | 771 | `npu.usb_wan_egress`（`loop`） | `zfp-usb` Zone E2A `11136..11163`、Disp1936 `PC 5317` 槽；vport 47 保留 | 未实机验证，默认不启用，仅展示接口 |
-| 隔离 Wi-Fi VAP 留在硬件桥（D-21 isolated） | 783 | `npu.wifi_d21_isolated`（N） | Zone E2A `11608..11627`（登记 `11608..11671`）；改 `zfp-l2b-wifi` 第 11 字（`PC 11111`） | 未实机验证，默认不启用，仅展示接口 |
-| WOE 省电站点切 IDM Q11 上送（PS → Q11） | 793 | `npu.woe_ps_q11_punt`（N） | 无新增槽位（复用原厂 D-16a `PC 4887` 检查 SDT `0x65` `r36[29]` → trap `0x64` IDM Q11） | 未实机验证，默认不启用，仅展示接口 |
+| 隔离 Wi-Fi VAP 留在硬件桥（D-21 isolated） | 797-01 | `npu.wifi_d21_isolated`（N） | Zone E2A `11608..11627`（登记 `11608..11671`）；改 `zfp-l2b-wifi` 第 11 字（`PC 11111`） | 未实机验证，默认不启用，仅展示接口 |
 
 ## 751 `zfp-mcast-route`：路由组播硬件复制
 
@@ -92,7 +91,7 @@
   - 这类板子上运行时改成 `auto` / `direct`，要到下次微码装载才生效（或者作为模块参数在加载时传入）；在那之前 USB WAN 仍走 CPU。运行时从 `direct` 切回 `loop`，已经写进去的 D22 字留到下次装载。
 - **状态**：未实机验证，默认不启用，仅展示接口。
 
-## 783 `zfp-l2b-wifi-iso`：隔离 Wi-Fi VAP 留在硬件桥
+## 797-01 `zfp-l2b-wifi-iso`：隔离 Wi-Fi VAP 留在硬件桥
 
 - **做什么**：同一个网桥里有两个及以上 `isolate 1`（`BR_ISOLATED`）的 MT7916 WOE VAP 时，让它们留在硬件二层桥里。`zfp-l2b-wifi` 第 11 字从 `JMP 4842` 改成跳到 `11608`，在那里按原厂 `PC 4737..4741` / `4864..4868` 的写法查 SDT `0x65` 的源、目的 VAP：两边都带隔离位 r36[24] 就在 PPU 里丢弃（`4256`），查不到上送 CPU，其余回到 `4842`。
 - **为什么只是口子**：原厂把隔离站点的 Wi-Fi 入口交给 CPU（`PC 4745 → 4774 → trap 0x21`，WorkMode 3 除外）。这是自研路径，没有上台架验证。默认隔离 VAP 不进硬件二层桥。
@@ -102,20 +101,6 @@
 - **已知限制**：
   - 只对 MT7916 WOE VAP 有效（AV5），其它隔离端口仍不进硬件桥。
   - 同 VAP 流量仍被 `zfp-l2b` 的同口检查上送；泛洪和未知 DA 仍走 CPU。所以隔离↔隔离在硬件里永远不会转发。
-- **状态**：未实机验证，默认不启用，仅展示接口。
-
-## 793：WOE 省电站点切 IDM Q11 上送（PS → Q11）
-
-- **做什么**：留出内核接口 `zte_wifi_vport_set_ps_punt(u8 vport, bool asleep)` 与只读查询 `zte_wifi_ps_q11_punt_enabled()`。当参数打开且无线驱动显式调用该接口时，在 SDT `0x65`（BSSID 表）对应 vport 的 `bnode[3]`（`r36`）中置位 / 清除 `ZX279133_WIFI_VPORT_F_IDM`（`BIT(29)`）。原厂 D-16a 单播出口路径在 `PC 4887` 检查 `r36[29]`，置位时分支至 `PC 4934 → 4940` 触发 trap `0x64` 上送 IDM Q11，由 CPU / mac80211 接管省电缓存。
-- **为什么只是口子**：对 G100P 原厂 `np.ko` 与 `mt_wifi.ko` / `mt7993.ko` 的逆向分析确认，原厂固件里**没有**按站点省电状态把硬件转发切到 IDM Q11 的机制（原厂仅靠 TCF 每站点独立队列与 MT7993 固件自身处理省电）。按规则仅留默认关闭的实验口子，不主动挂载任何 `mt7996e` PS 回调。
-- **开 / 关**：
-  - 开：`echo 1 > /sys/module/npu/parameters/woe_ps_q11_punt`（只解除接口门控；没有无线驱动调用 `zte_wifi_vport_set_ps_punt()` 时不会改写任何表项）
-  - 关：`echo 0 > /sys/module/npu/parameters/woe_ps_q11_punt`。写回 0 会清掉所有动态 vport 的 `ps_punt` 标志并触发 `wifi_sync_work` 把 SDT `0x65` `r36[29]` 恢复为 0。
-  - 查看：debugfs `zx279133_wifi` 的 `policy:` 行里的 `ps_q11_punt=` 与切换计数 `sw=`。
-- **PPU 槽位**：无。不占用任何 Zone E2A / E2B 槽位，不改写 PPU 微码，关闭状态下 `zte_wifi_vport_set_ps_punt()` 直接返回 `-EOPNOTSUPP`，不持锁、不写 ERAM/ZCAM/PPU。
-- **已知限制**：
-  - SDT `0x65` 是按 vport（16..46）索引的，共享 VAP 的 vport 上置 `r36[29]` 会把该 VAP 上所有流都切到 IDM Q11；如果要做到真正的单 STA 隔离，还必须为省电站点分配独立 vport（本补丁未引入单 STA 独立 vport 生命周期）。
-  - 目前 `mt7996e` / `mt7915e` 不调用该接口，需台架独立验证后再决定是否对接。
 - **状态**：未实机验证，默认不启用，仅展示接口。
 
 ## 看过但不算口子的默认关闭开关
@@ -133,8 +118,7 @@
 | `npu.mcast_fttr` | 740 | 由 `zte-fttrd` 按 FTTR 状态写入，不是手动口子 |
 | `npu.mcast_cpu_copy` | 750 | 默认 1（用户决定"开着去验收"），自研但默认开启 |
 | `fnoffload.tunnel_sw_members`、firewall4 `flow_offloading_tunnels`；`nf_flow_table.tun_fastpath`、`fnoffload.tun_sw_members` | 319 / 736 / 737 / 741 / fw4 007（上游实现） | 前两个默认开启：内核隧道网卡作为 flowtable 纯软件成员，不是硬件路径；后两个管用户态 `/dev/net/tun` 网卡，上游默认关闭 |
-| mt76 `zte_napi_threaded` | mt76 201 | 默认 0；RX NAPI 线程化的性能选项，不是硬件路径 |
-| `npu.woe_tcf_mode` | 793 | 默认 `-1`（按 DT `zte,woe-tcf-queue-mode` 决定：G100P 启用原厂 TCF 队列模式，AV5 保持 EXT 模式）；`0`/`1` 供台架强制切换 A/B 对比，不是未验证口子 |
+| `npu.woe_tcf_mode` | 428 | 默认 `-1`（按 DT `zte,woe-tcf-queue-mode` 决定：G100P 启用原厂 TCF 队列模式，AV5 保持 EXT 模式）；`0`/`1` 供台架强制切换 A/B 对比，不是未验证口子 |
 | `npu_pon.l2br_gpon_untagged_auto` | 770 | 默认 `Y`（原厂同款无标签 GPON L2 桥自动发现开关，另有旧用户态强制开关 `npu_pon.l2br_gpon_untagged` 默认 `N`、补丁 `737`/`770`），供排障关闭回退，不是留口子 |
 
 另外，下面这些自研功能经用户决定**默认开启**，不在本文范围，说明见 [README](../README.md)：
@@ -147,17 +131,20 @@
 
 ## 已转为正式功能（本轮）
 
-下面三项以前列在本文的口子清单里（D-21 tagged、同口 LAN 回环默认关闭；DBA 只有设计方向），用户决定转为正式功能，**默认开启**。台架情况：测试版上 G7615AV5 和 G100P 两台主光猫都在用硬件 DBA 运行，没有退回静态平分，但多台从光猫之间的带宽分配没有专项测过；同口路由回环和 D-21 tagged 随固件默认开启，都**没有专项实测**。各功能"验收"一条列的项目还没有逐项做完。三项都保留了关闭开关，关掉后回到以前的行为。
+下面三项以前列在本文的口子清单里（D-21 tagged、同口 LAN 回环默认关闭；DBA 只有设计方向），用户决定转为正式功能，**默认开启**；其中硬件 DBA 随上游（#502）改为默认关闭（`static`）。台架情况：测试版上 G7615AV5 和 G100P 两台主光猫都在用硬件 DBA 运行，没有退回静态平分，但多台从光猫之间的带宽分配没有专项测过；同口路由回环和 D-21 tagged 随固件默认开启，都**没有专项实测**。各功能"验收"一条列的项目还没有逐项做完。三项都保留了关闭开关，关掉后回到以前的行为。
 
 | 功能 | 补丁 / 包 | 开关（默认值） | 原厂 | 验收 |
 |---|---|---|---|---|
-| FTTR mini-OLT 硬件 DBA（ZX201 SR-DBA） | `zte-fttrd`（`zx201_dba.c`、`zx201_olt.c`），`luci-app-zte-fttr` | uci `zte_fttr.global.dba_mode`（`hw`） | **照原厂** | 统一验收：门槛 0 + T1..T8 |
+| FTTR mini-OLT 硬件 DBA（ZX201 SR-DBA） | `zte-fttrd`（`zx201_dba.c`、`zx201_olt.c`），`luci-app-zte-fttr` | uci `zte_fttr.global.dba_mode`（`static`） | **照原厂** | 统一验收：门槛 0 + T1..T8 |
 | 有线同口路由回环（NAT loopback、单口多子网 / 多 VLAN） | 746（参数）、755（UNI 56 例外；UNI 57 跟参数走） | `fnoffload.lan_hairpin`（Y），旧名 `experimental_lan_hairpin` 是别名 | **偏离原厂（自研）** | 统一验收：B1..B7 |
-| 带标签 LAN/PON 转无标签 Wi-Fi（D-21 tagged） | 735（模板 `PC 5464`、`zfp-l2b-tpid`）、780、783 | `npu.wifi_d21_tagged`（Y） | **照原厂** | 统一验收：第 0..8 项，第 6、7 项必过 |
+| 带标签 LAN/PON 转无标签 Wi-Fi（D-21 tagged） | 737（模板 `PC 5464`、`zfp-l2b-tpid`）、428、797-01 | `npu.wifi_d21_tagged`（Y） | **照原厂** | 统一验收：第 0..8 项，第 6、7 项必过 |
 
-### FTTR mini-OLT 硬件 DBA（`dba_mode`，默认 `hw`）
+### FTTR mini-OLT 硬件 DBA（`dba_mode`，默认 `static`）
 
-- **做什么**：主猫 mini-OLT 的上行带宽默认交给 ZX201 自带的硬件 SR-DBA 按需分配（工作守恒：空闲从猫的带宽借给忙的从猫）。启动流程照原厂 G7615AV5 `xpondrv` 的 `Sub_DbaManagerEnable`：寄存器只按读改写改需要的字段，清 T-CONT 动态表，执行 `BwMapInitToHW`，最后启动引擎。T-CONT 表由 `zx201_dba.c` 按原厂参数生成：OMCC 固定 44 B/map；数据 T-CONT fixed 100000 B/s、assured 200000 B/s、max 1230 Mb/s（1.244G 上行）或 2460 Mb/s（2.488G 上行）。发现和测距窗口改走 SN 内存，不再停 DBA 引擎。
+默认是静态平分，要用硬件 DBA 需设成 `hw` 或 `auto`。旧版本保留的配置里如果写明了 `auto`，升级后仍按 `auto` 运行。
+
+- **`auto`**：2 倍过采样接收的主猫（G7615AV5、G100P）用 `hw`；原生 1.244G 接收的 G7615V2 用 `static`，因为它的接收设置（[fxfall/ZWRT#323](https://github.com/fxfall/ZWRT/issues/323)）只用静态平分测试过，状态里的原因是 `native_rx`。G7615V2 上旧配置里的 `hw` 在升级后改成 `auto`，只改一次（标记 `dba_native_auto=1`），之后手动设的 `hw` 不会再动。
+- **做什么**：主猫 mini-OLT 的上行带宽在 `hw` 模式下交给 ZX201 自带的硬件 SR-DBA 按需分配（工作守恒：空闲从猫的带宽借给忙的从猫）。启动流程照原厂 G7615AV5 `xpondrv` 的 `Sub_DbaManagerEnable`：寄存器只按读改写改需要的字段，清 T-CONT 动态表，执行 `BwMapInitToHW`，最后启动引擎。T-CONT 表由 `zx201_dba.c` 按原厂参数生成：OMCC 固定 44 B/map；数据 T-CONT fixed 100000 B/s、assured 200000 B/s、max 1230 Mb/s（1.244G 上行）或 2460 Mb/s（2.488G 上行）。发现和测距窗口改走 SN 内存，不再停 DBA 引擎。
 - **原厂**：照原厂。原厂 AV5 主猫就是用硬件 DBA；以前的静态平分（每帧按台数均分、空闲带宽不能借用）是自研的过渡做法。
 - **设置**：`guaranteed_mbps` / `max_mbps` 只在 `hw` 模式下生效，对每台从猫都一样（全局）；`0` 表示原厂值（保证约 1.6 Mb/s，最大 1230 / 2460 Mb/s）。旧版本留下的占位值（`guaranteed_mbps 100`、`max_mbps 2400` / `1244`）由 `97_zte-fttr-dba` 在升级后改成 `0`，只改一次（标记 `dba_migrated_v2=1`）。`hw` 模式下 `t3_ranged` 上限是 117。
 - **自动回退**：出现下面任一情况就退回 `static`（以前的静态平分，代码没改）：`bwmap_not_ready`、`start_guard`（连续 2 次启动没走完）、`start_failed`、`no_grants`、`no_grants_provisional`（暂定，见下）、`sn_window_stuck`、`table_write_timeout`、`engine_stalled`。单台从猫掉线或拔纤不会触发回退。回退后，下次重启服务时再试 `hw`（`no_grants_provisional` 在运行中就可能重新启用 `hw`，见下）；`start_guard` 例外：启动守护文件 `/etc/zte_fttr.hw_dba.arming` 在重启后仍在，要先保存一次 FTTR 设置（或 `/etc/init.d/zte-fttrd reload`）清掉它，下次启动才再试 `hw`。当前状态看 `ubus call zte.fttr status` 的 `dba_mode`、`dba_mode_active`、`dba_fallback_reason` 和 `dba` 表，LuCI 的 FTTR 配置页也会显示"当前生效 / 回退原因"。

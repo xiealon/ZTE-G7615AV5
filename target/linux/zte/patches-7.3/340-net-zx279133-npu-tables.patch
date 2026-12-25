@@ -508,7 +508,7 @@ Subject: [PATCH] net: zte: add ZX279133 PPU microcode loader, SE/SMMU0 tables, N
 +EXPORT_SYMBOL_GPL(zte_nppt_meter_flow_id);
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-meter.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,40 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _ZX279133_METER_H
 +#define _ZX279133_METER_H
@@ -543,6 +543,11 @@ Subject: [PATCH] net: zte: add ZX279133 PPU microcode loader, SE/SMMU0 tables, N
 +int zx279133_meter_wan_dl_pipe_set(struct zx279133_meter_pool **pool,
 +				   struct zx279133_eth *eth,
 +				   u64 cir_bps, u64 pir_bps, bool ecn_mark);
++#define ZX279133_WIFI_AQL_FLOW_BASE	520U
++#define ZX279133_WIFI_AQL_SLOTS		128U
++int zx279133_meter_wifi_aql_set(struct zx279133_meter_pool **pool,
++				struct zx279133_eth *eth,
++				u8 sta_slot, u32 rate_kbps);
 +#endif
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-native.c

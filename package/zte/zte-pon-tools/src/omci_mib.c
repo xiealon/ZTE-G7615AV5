@@ -1405,13 +1405,13 @@ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
 	ctx->upload_count = 0;
 	ctx->has_table_snap = false;
 	ctx->snap_len = 0;
+	/* Most OLTs never set these: do not report those of the previous one */
+	ctx->olt_equipment_id[0] = '\0';
+	ctx->olt_version[0] = '\0';
 	ctx->avc_head = 0;
 	ctx->avc_count = 0;
 	ctx->test_res_head = 0;
 	ctx->test_res_count = 0;
-	/* Most OLTs never set these: do not report those of the previous one */
-	ctx->olt_equipment_id[0] = '\0';
-	ctx->olt_version[0] = '\0';
 	ctx->esc_active_mode = ctx->cfg.enh_row_mode;
 	ctx->esc_active_crypto =
 		(ctx->cfg.enh_row_mode == ZTE_ENH_ROW_ITU_HMAC_SHA256) ?
@@ -2028,9 +2028,11 @@ static size_t zwrt_marker_get(struct zte_pond_ctx *ctx, uint16_t tci,
 		vlen += 4U;
 	}
 	if (mask & attr_bit(2)) {
-		put_be16(&body[3U + vlen],
-			 ctx->cfg.mgmt_vlan != ZTE_MGMT_VLAN_OFF ?
-			 ZWRT_CAP_MGMT_VLAN : 0U);
+		bool want = ctx->cfg.mgmt_vlan == ZTE_MGMT_VLAN_ANY ||
+			    (ctx->cfg.mgmt_vlan == ZTE_MGMT_VLAN_AUTO &&
+			     ctx->cfg.fttr_slave);
+
+		put_be16(&body[3U + vlen], want ? ZWRT_CAP_MGMT_VLAN : 0U);
 		vlen += 2U;
 	}
 	if (mask & attr_bit(3)) {

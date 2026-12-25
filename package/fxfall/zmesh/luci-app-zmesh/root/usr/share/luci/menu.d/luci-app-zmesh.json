@@ -42,7 +42,8 @@
 			"path": "zmesh/roompon"
 		},
 		"depends": {
-			"uci": { "zmesh": { "roompon": true }, "zte_fttr": true }
+			"fs": { "/usr/share/zmesh/roompon": "file" },
+			"uci": { "zte_fttr": true }
 		}
 	},
 	"admin/network/zmesh/advanced": {

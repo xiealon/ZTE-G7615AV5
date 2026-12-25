@@ -645,6 +645,13 @@ static void test_m5_r8_ft_repush_after_rejoin(void)
 	assert(st->node_wsc_rf[find_node_idx(st, b_al)] == ZMESH_RF_5G);
 	assert(st->node_wsc_rf[find_node_idx(st, c_al)] == 0U);
 
+	/* 5. An OpenWrt node keeps its UCI: nothing to send after an outage */
+	nd = &st->nodes[find_node_idx(st, c_al)];
+	(void)snprintf(nd->proto_id, sizeof(nd->proto_id), "owrt_ubus");
+	age_nodes(st, nd->last_seen_ms + ZMESH_NODE_TIMEOUT_MS + 1ULL);
+	assert(!nd->online);
+	assert(st->node_ft_pushed[find_node_idx(st, c_al)] == 1);
+
 	free(rpc_resp);
 	zmesh_wsc_session_clear(enr);
 	free(enr);

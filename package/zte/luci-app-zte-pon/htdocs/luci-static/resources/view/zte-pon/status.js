@@ -164,7 +164,9 @@ function auxTxNotSynced(st) {
 /* Reasons the PON laser is dark or the ONU cannot pass O3 (raw values). */
 function noLightReasons(st, masterOn) {
 	var drv = st.driver || {};
-	var sni = st.sn_info || null;
+	/* EPON registers by MAC and LOID, the SN plays no part there */
+	var isEpon = String(drv.mode || '').indexOf('epon') !== -1;
+	var sni = isEpon ? null : (st.sn_info || null);
 	var aux = st.aux_bob || null;
 	var out = [];
 
@@ -621,7 +623,8 @@ return view.extend({
 							slave.enabled ? api.pill(slave.joined ? 'ok' : 'warn', slave.joined ? _('FTTR Slave: Joined') : _('FTTR Slave: Waiting')) : '',
 							modelBadge ? api.pill('muted', modelBadge) : '',
 							snText ? E('span', { 'class': 'zpon-mono' }, [ snText ]) : '',
-							(sni && sni.invalid) ? pillWithTitle('err', _('SN Invalid'), sni.rejected) : '',
+							(sni && sni.invalid) ? pillWithTitle(
+								String(drv.mode || '').indexOf('epon') !== -1 ? 'warn' : 'err', _('SN Invalid'), sni.rejected) : '',
 							auxPill
 						]),
 						reasons.length ? E('div', { 'class': 'zpon-card-sub', 'style': 'margin-top:6px;color:var(--zpon-warn);' },

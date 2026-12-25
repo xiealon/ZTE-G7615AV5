@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1614 @@
+@@ -0,0 +1,1684 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -147,7 +147,10 @@ Wi-Fi-populated board device trees.
 +#define ZX_PCIE_DBI_MSI_CTRL		0x005c
 +#define ZX_PCIE_DBI_MSI_MASK		0x0060
 +
-+/* DBI Link Control 2 offset (PCIe cap @ 0x70 + PCI_EXP_LNKCTL2 0x30) */
++/* DBI PCIe cap (0x70) link capability/status/control2 offsets */
++#define ZX_PCIE_DBI_LNKCAP		0x007c
++#define ZX_PCIE_DBI_LNKSTA		0x0082
++#define ZX_PCIE_DBI_LNKCAP2		0x009c
 +#define ZX_PCIE_DBI_LNKCTL2		0x00a0
 +#define ZX_PCIE_DBI_LNKCTL2_TLS_MASK	GENMASK(3, 0)
 +
@@ -294,7 +297,11 @@ Wi-Fi-populated board device trees.
 +	{ 0x2ec, 0x017c0010 },
 +};
 +
-+/* Verified from OEM zx133_pcie_controller_setup() for 1x 2-lane mode */
++/*
++ * 1x 2-lane mode. Lane 1 has the values of the 2x 1-lane table on purpose: with
++ * those of the OEM 2-lane path (seen in kernels of 1-lane boards only) the link
++ * of the G100P-17N3 does not come up.
++ */
 +static const struct zx_serdes_reg zx279133_serdes_1x2_tbl[] = {
 +	{ 0x000, 0x7ffff0f0 },
 +	{ 0x174, 0x00752752 },
@@ -1113,11 +1120,17 @@ Wi-Fi-populated board device trees.
 +
 +	dw_pcie_dbi_ro_wr_en(pci);
 +
-+	/* 0x80c [12:8] = link width (x1 / x2), BIT(17) = direct speed change */
++	/*
++	 * 0x80c [12:8] = link width (x1 / x2), BIT(17) = direct speed change.
++	 * On ZX279132, keep BIT(17) clear during initial PERST# -> LTSSM bringup
++	 * so PVT-corner endpoints always enter L0 cleanly at Gen1 without wedging
++	 * in POLL_COMPLIANCE; zx279132_pcie_promote_link_speed() then upgrades
++	 * to Gen2 once L0 is established.
++	 */
 +	val = dw_pcie_readl_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL);
 +	val &= ~PORT_LOGIC_LINK_WIDTH_MASK;
 +	val |= PORT_LOGIC_LINK_WIDTH(lanes);
-+	if (pci->max_link_speed >= 2)
++	if (!pcie->is_zx279132 && pci->max_link_speed >= 2)
 +		val |= PORT_LOGIC_SPEED_CHANGE;
 +	else
 +		val &= ~PORT_LOGIC_SPEED_CHANGE;
@@ -1129,8 +1142,20 @@ Wi-Fi-populated board device trees.
 +	val |= (lanes == 2) ? PORT_LINK_MODE_2_LANES : PORT_LINK_MODE_1_LANES;
 +	dw_pcie_writel_dbi(pci, PCIE_PORT_LINK_CONTROL, val);
 +
-+	/* 0xa0 [3:0] = target link speed (Gen1/Gen2/Gen3) */
++	/*
++	 * 0x9c (LNKCAP2) + 0xa0 (LNKCTL2.TLS): dw_pcie_link_set_max_speed()
++	 * only updates LNKCAP/LNKCTL2 and leaves ZX279132 pcie0 hardware-default
++	 * LNKCAP2 at Gen1-only (0x02), so advertise Gen2/Gen3 bits explicitly.
++	 */
 +	if (pci->max_link_speed >= 1 && pci->max_link_speed <= 3) {
++		val = dw_pcie_readl_dbi(pci, ZX_PCIE_DBI_LNKCAP2);
++		val |= PCI_EXP_LNKCAP2_SLS_2_5GB;
++		if (pci->max_link_speed >= 2)
++			val |= PCI_EXP_LNKCAP2_SLS_5_0GB;
++		if (pci->max_link_speed >= 3)
++			val |= PCI_EXP_LNKCAP2_SLS_8_0GB;
++		dw_pcie_writel_dbi(pci, ZX_PCIE_DBI_LNKCAP2, val);
++
 +		val = dw_pcie_readl_dbi(pci, ZX_PCIE_DBI_LNKCTL2);
 +		val &= ~ZX_PCIE_DBI_LNKCTL2_TLS_MASK;
 +		val |= pci->max_link_speed;
@@ -1138,6 +1163,49 @@ Wi-Fi-populated board device trees.
 +	}
 +
 +	dw_pcie_dbi_ro_wr_dis(pci);
++}
++
++static void zx279132_pcie_promote_link_speed(struct zx279133_pcie *pcie)
++{
++	struct dw_pcie *pci = &pcie->pci;
++	u32 val, cls;
++	u16 lnksta;
++	int i;
++
++	if (!pcie->is_zx279132 || pci->max_link_speed < 2)
++		return;
++
++	for (i = 0; i < 20; i++) {
++		if (zx279133_pcie_link_up(pci))
++			break;
++		msleep(10);
++	}
++	if (!zx279133_pcie_link_up(pci))
++		return;
++
++	lnksta = dw_pcie_readw_dbi(pci, ZX_PCIE_DBI_LNKSTA);
++	cls = lnksta & PCI_EXP_LNKSTA_CLS;
++	if (cls >= pci->max_link_speed)
++		return;
++
++	dw_pcie_dbi_ro_wr_en(pci);
++	val = dw_pcie_readl_dbi(pci, ZX_PCIE_DBI_LNKCTL2);
++	val &= ~ZX_PCIE_DBI_LNKCTL2_TLS_MASK;
++	val |= pci->max_link_speed;
++	dw_pcie_writel_dbi(pci, ZX_PCIE_DBI_LNKCTL2, val);
++	dw_pcie_dbi_ro_wr_dis(pci);
++
++	val = dw_pcie_readl_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL);
++	val |= PORT_LOGIC_SPEED_CHANGE;
++	dw_pcie_writel_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL, val);
++
++	for (i = 0; i < 20; i++) {
++		msleep(5);
++		val = dw_pcie_readl_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL);
++		if (!(val & PORT_LOGIC_SPEED_CHANGE) &&
++		    zx279133_pcie_link_up(pci))
++			break;
++	}
 +}
 +
 +static int zx279133_pcie_start_link(struct dw_pcie *pci)
@@ -1183,6 +1251,8 @@ Wi-Fi-populated board device trees.
 +			writel(perst | ZX_SYS_PERST_RELEASE,
 +			       pcie->sys_base + pcie->perst_off);
 +			msleep(100);
++
++			zx279132_pcie_promote_link_speed(pcie);
 +		} else {
 +			/*
 +			 * Opt-in PERST# re-assert before LTSSM enable for boards whose

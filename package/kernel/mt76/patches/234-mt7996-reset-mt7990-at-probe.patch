@@ -1,4 +1,4 @@
-From: ZWRT-Mod <dev@zwrt.local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt76: mt7996: reset the MT7990 family at probe too
 
 mt7996_wfsys_reset() returned early on this chip family unless a full reset was
@@ -11,11 +11,10 @@ Tested on a G100P with a phone that was connected before the driver was loaded
 again: the first join failed 2 of 2 times without the reset, and worked 2 of 2
 times with it. The first load after a reboot works too.
 
-Signed-off-by: ZWRT-Mod <dev@zwrt.local>
----
+
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -828,9 +828,6 @@
+@@ -828,9 +828,6 @@ void mt7996_wfsys_reset(struct mt7996_dev *dev)
  		return;
  	}
  

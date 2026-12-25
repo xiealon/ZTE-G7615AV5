@@ -1,0 +1,33 @@
+From: ZWRT-Mod <dev@zwrt.local>
+Subject: [PATCH] net: zx279133: fttr: start with multicast GEM 0x0fff, as stock
+
+fttr_mc_gem_boot is 0 upstream (hardware multicast copies to UNI 56 use the
+broadcast GEM 0x0ffe). zte-fttrd of this tree provisions 0x0fff on every slave
+(shared_gem), so start with the GEM the stock firmware uses. 0 still selects
+0x0ffe.
+
+---
+--- a/drivers/net/ethernet/zte/zx279133-np.c
++++ b/drivers/net/ethernet/zte/zx279133-np.c
+@@ -65,15 +65,15 @@ module_param(rx_hash, bool, 0444);
+ MODULE_PARM_DESC(rx_hash, "Enable guarded RX flow hashing for the calibrated PPU firmware");
+ 
+ /*
+- * GEM for hardware multicast copies to UNI 56 at boot. 0 keeps the broadcast
+- * GEM 0x0ffe. Stock uses 0x0fff; the mini-OLT must provision that GEM on every
+- * ONU first, or the ONUs drop the copies. sysfs fttr_mc_gem changes it at run
+- * time.
++ * GEM for hardware multicast copies to UNI 56 at boot, like stock (0x0fff).
++ * The mini-OLT must have provisioned that GEM on every ONU (zte-fttrd
++ * shared_gem), or the ONUs drop the copies. 0 keeps 0x0ffe; sysfs
++ * fttr_mc_gem changes it at runtime.
+  */
+-static ushort fttr_mc_gem_boot;
++static ushort fttr_mc_gem_boot = 0x0fff;
+ module_param(fttr_mc_gem_boot, ushort, 0444);
+ MODULE_PARM_DESC(fttr_mc_gem_boot,
+-		 "FTTR multicast GEM at boot: 0 (0x0ffe), 0xffd or 0xfff (default 0)");
++		 "FTTR multicast GEM at boot: 0 (0x0ffe), 0xffd or 0xfff (default 0xfff)");
+ 
+ static bool rx_hash_ipv6 = true;
+ module_param(rx_hash_ipv6, bool, 0444);

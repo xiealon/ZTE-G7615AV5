@@ -1,0 +1,151 @@
+From b935be9e92d12bef5e7725900b1d82997e6ef94b Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 06:06:57 +0800
+Subject: [PATCH 1/8] zte-pon-tools: answer a repeated OMCI message without
+ carrying it out again
+
+An OLT that got no answer sends the same message again with the same
+transaction ID. zte-pond carried it out a second time and counted the MIB
+data sync twice, so the OLT saw a difference and provisioned the ONU again.
+
+Keep the last successful Create, Delete, Set, Set table or MIB reset with
+its answer. A request that is the same byte for byte only gets that answer
+again, as with the stock firmware. The store is cleared with the MIB when
+the ONU enters or leaves O5.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ package/zte/zte-pon-tools/Makefile       |  2 +-
+ package/zte/zte-pon-tools/src/omci_mib.c | 64 ++++++++++++++++++++++--
+ package/zte/zte-pon-tools/src/zte_pond.h |  9 ++++
+ 3 files changed, 71 insertions(+), 4 deletions(-)
+
+diff --git a/package/zte/zte-pon-tools/Makefile b/package/zte/zte-pon-tools/Makefile
+index be8c8da711..f9b0c71189 100644
+--- a/package/zte/zte-pon-tools/Makefile
++++ b/package/zte/zte-pon-tools/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=zte-pon-tools
+ PKG_VERSION:=3.0
+-PKG_RELEASE:=54
++PKG_RELEASE:=55
+ PKG_FILE_DEPENDS:=$(CURDIR)/files $(CURDIR)/src
+ PKG_LICENSE:=GPL-2.0-only
+ 
+diff --git a/package/zte/zte-pon-tools/src/omci_mib.c b/package/zte/zte-pon-tools/src/omci_mib.c
+index 548b03dd7a..6b0e2c861a 100644
+--- a/package/zte/zte-pon-tools/src/omci_mib.c
++++ b/package/zte/zte-pon-tools/src/omci_mib.c
+@@ -1405,6 +1405,7 @@ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
+ 	ctx->upload_count = 0;
+ 	ctx->has_table_snap = false;
+ 	ctx->snap_len = 0;
++	ctx->omci_repeat.req_len = 0;
+ 	/* Most OLTs never set these: do not report those of the previous one */
+ 	ctx->olt_equipment_id[0] = '\0';
+ 	ctx->olt_version[0] = '\0';
+@@ -2193,9 +2194,9 @@ static void olt_time_apply(struct zte_pond_ctx *ctx, const uint8_t *p, size_t le
+ 			   -off);
+ }
+ 
+-int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
+-			size_t rx_len, uint8_t *tx, size_t tx_cap,
+-			size_t *tx_len_out)
++static int omci_execute_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
++			    size_t rx_len, uint8_t *tx, size_t tx_cap,
++			    size_t *tx_len_out)
+ {
+ 	uint16_t tci, class_id, entity_id;
+ 	uint8_t msg_type, action, dev_id;
+@@ -2875,3 +2876,60 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
+ 		return 0;
+ 	}
+ }
++
++/* Requests that change the MIB and are answered with a result code only */
++static bool omci_action_changes_mib(uint8_t action)
++{
++	return action == OMCI_ACT_CREATE || action == OMCI_ACT_DELETE ||
++	       action == OMCI_ACT_SET || action == OMCI_ACT_SET_TABLE ||
++	       action == OMCI_ACT_MIB_RESET;
++}
++
++/*
++ * An OLT that got no answer sends the same message again, transaction ID
++ * included. Carrying it out twice would count the MIB data sync twice, and the
++ * OLT then sees a difference and starts over. So the last successful change is
++ * kept with its answer, and a repeat only gets that answer again.
++ */
++int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
++			size_t rx_len, uint8_t *tx, size_t tx_cap,
++			size_t *tx_len_out)
++{
++	struct zte_omci_repeat *rep;
++	size_t len = 40U;
++	bool changes;
++	int ret;
++
++	if (!ctx || !rx || !tx || !tx_len_out || rx_len < 10U)
++		return omci_execute_pdu(ctx, rx, rx_len, tx, tx_cap, tx_len_out);
++
++	/* Compare up to the contents: the trailer is not always complete */
++	if (rx[3] == 0x0bU)
++		len = 10U + (size_t)get_be16(&rx[8]);
++	rep = &ctx->omci_repeat;
++	changes = (rx[2] & 0x60U) == 0x40U && len <= rx_len &&
++		  len <= sizeof(rep->req) &&
++		  omci_action_changes_mib(rx[2] & 0x1fU);
++
++	if (changes && rep->req_len == len && rep->resp_len <= tx_cap &&
++	    memcmp(rep->req, rx, len) == 0) {
++		ctx->rx_messages++;
++		memcpy(tx, rep->resp, rep->resp_len);
++		*tx_len_out = rep->resp_len;
++		return 0;
++	}
++
++	ret = omci_execute_pdu(ctx, rx, rx_len, tx, tx_cap, tx_len_out);
++	if (changes) {
++		rep->req_len = 0;
++		if (ret == 0 && *tx_len_out > 0U &&
++		    *tx_len_out <= sizeof(rep->resp) &&
++		    ctx->last_tx.result == OMCI_RES_SUCCESS) {
++			memcpy(rep->req, rx, len);
++			memcpy(rep->resp, tx, *tx_len_out);
++			rep->req_len = len;
++			rep->resp_len = *tx_len_out;
++		}
++	}
++	return ret;
++}
+diff --git a/package/zte/zte-pon-tools/src/zte_pond.h b/package/zte/zte-pon-tools/src/zte_pond.h
+index 95d63ac005..ba86639561 100644
+--- a/package/zte/zte-pon-tools/src/zte_pond.h
++++ b/package/zte/zte-pon-tools/src/zte_pond.h
+@@ -465,6 +465,14 @@ struct zte_pond_last_tx {
+ 	uint8_t result;
+ };
+ 
++/* Last request that changed the MIB, with its answer (omci_mib.c) */
++struct zte_omci_repeat {
++	size_t req_len; /* 0 = none */
++	size_t resp_len;
++	uint8_t req[ZTE_PON_OMCI_MAX_PDU];
++	uint8_t resp[44];
++};
++
+ struct zte_cfg_file_stat {
+ 	bool valid;
+ 	dev_t dev;
+@@ -549,6 +557,7 @@ struct zte_pond_ctx {
+ 	size_t mib_count;
+ 	struct zte_omci_table tables[ZTE_MAX_TABLE_SLOTS];
+ 	uint8_t mib_data_sync;
++	struct zte_omci_repeat omci_repeat;
+ 
+ 	/* MIB Upload & GetNext snapshots */
+ 	struct zte_omci_upload_rec upload_recs[ZTE_MAX_UPLOAD_RECS];
+-- 
+2.53.0.windows.2
+

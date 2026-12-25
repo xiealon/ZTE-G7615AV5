@@ -16,8 +16,8 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1382,9 +1382,9 @@ static void run_olt_reboot(struct zte_pond_ctx *ctx, uint64_t now_ms)
 	bool pending, epon;
 
 	/*
-	 * REREGISTER would undo a "laser off" given in the meantime, so without
-	 * a fresh state nothing is done. The sync also drops the request when
-	 * its session is already over.
+	 * REREGISTER would undo a "laser off" given in the meantime. The sync
+	 * also drops the request when its session is already over; without the
+	 * live state (no device, GET_INFO failed) the link is left alone.
 	 */
 	pending = sync_kernel_state(ctx) && ctx->olt_reboot_due_ms != 0U;
 	ctx->olt_reboot_due_ms = 0;
@@ -1416,6 +1416,53 @@ static void run_olt_reboot(struct zte_pond_ctx *ctx, uint64_t now_ms)
 	zte_pond_log_event_prio(ctx, LOG_NOTICE, type,
 				"Reboot from the OLT: registering the PON link again");
 	/* Leave the old session even if ranging is quicker than our next poll */
+	sync_kernel_state(ctx);
+	ctx->olt_reboot_retries = epon ? 0U : ZTE_OLT_REBOOT_RETRIES;
+	ctx->olt_reboot_service_ms = 0;
+}
+
+/*
+ * An OMCI Reboot was carried out: register again when the OLT leaves the ONU
+ * in O5 without any service. A laser turned off or a lost fibre only stops the
+ * clock, as the ONU is not in O5 then.
+ */
+static void watch_olt_reboot(struct zte_pond_ctx *ctx, uint64_t now_ms)
+{
+	struct zte_pon_config rcfg;
+
+	if (ctx->olt_reboot_retries == 0U)
+		return;
+	if (zte_mode_is_epon(ctx->cfg.pon_mode)) {
+		ctx->olt_reboot_retries = 0;
+		return;
+	}
+	if (!ctx->channel_available) {
+		ctx->olt_reboot_service_ms = 0;
+		return;
+	}
+	if (ctx->service_ready) {
+		ctx->olt_reboot_retries = 0;
+		return;
+	}
+	if (ctx->olt_reboot_service_ms == 0U) {
+		ctx->olt_reboot_service_ms = now_ms + ZTE_OLT_REBOOT_SERVICE_MS;
+		return;
+	}
+	if (now_ms < ctx->olt_reboot_service_ms)
+		return;
+	ctx->olt_reboot_service_ms = 0;
+	ctx->olt_reboot_retries--;
+	memset(&rcfg, 0, sizeof(rcfg));
+	rcfg.flags = ZTE_PON_CFG_F_REREGISTER;
+	if (ioctl(ctx->pon_fd, ZTE_PON_IOC_SET_CONFIG, &rcfg) < 0) {
+		zte_pond_log_event_prio(ctx, LOG_ERR, "omci",
+					"No service after the Reboot from the OLT: re-registration failed: %s",
+					strerror(errno));
+		return;
+	}
+	zte_pond_log_event_prio(ctx, LOG_WARNING, "omci",
+				"No service from the OLT %u s after its Reboot: registering the PON link again",
+				(unsigned int)(ZTE_OLT_REBOOT_SERVICE_MS / 1000ULL));
 	sync_kernel_state(ctx);
 }
 
@@ -2056,6 +2103,7 @@ int main(int argc, char **argv)
 		if (ctx->pon_fd >= 0 && now_ms >= ctx->next_led_poll_ms) {
 			ctx->next_led_poll_ms = now_ms + 1000ULL;
 			sync_kernel_state(ctx);
+			watch_olt_reboot(ctx, now_ms);
 		}
 		if (ctx->pon_fd >= 0 && now_ms >= ctx->next_peers_sync_ms) {
 			ctx->next_peers_sync_ms = now_ms + ZTE_PEERS_SYNC_MS;

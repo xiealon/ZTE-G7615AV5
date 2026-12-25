@@ -1,0 +1,58 @@
+From eae6dd8e5370a50a165fe8711f575ec8bb18e22f Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:47:09 +0800
+Subject: [PATCH] zte: f7615uv3b: fix 2.5G PHY reset GPIO to gpio1.0
+
+The stock board table (vid 63 and 127) has PHY_RST on gpio1.0 and the 1 V
+supply of the Wi-Fi chip on gpio0.8. We pulsed gpio0.8 at every probe of the
+MDIO bus: the PHY got no reset, and Wi-Fi lost its supply for 50 ms.
+
+Same mistake as on F7615MV30 (ba18b30ef0) and F7615MV3 (2a15330611).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts     | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts
+index a670ac59c2..18d5cd52c8 100644
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts
+@@ -22,7 +22,7 @@
+  *                0x01700000..0x02700000  kernel         16 MiB (bare FIT at OEM kernel1 start)
+  *                0x02700000..0x0ff00000  ubi           216 MiB (linux,ubi: rootfs + rootfs_data)
+  *                0x0ff00000..0x10000000  bbt_reserved    1 MiB (RO, excluded by OEM plugin_data)
+- *  - Ethernet: 1x 2.5GbE at MDIO0 PHY 1 -> XMAC0/XPCS0 (hardware reset on gpio0.8
++ *  - Ethernet: 1x 2.5GbE at MDIO0 PHY 1 -> XMAC0/XPCS0 (hardware reset on gpio1.0
+  *              -> lan1): Realtek RTL8221B/RTL8226B (C45, OEM rlt8226b.ko
+  *              .data+0x4 = 0x01) or ZTE ZX279051 (alternate BOM, MMD 7.2 =
+  *              0x84b9, auto-detected by C45 fallback in phy_device.c).
+@@ -147,8 +147,8 @@
+  * OEM bspdriver.ko (i2c_setup @ 0xde8, OPTICAL_BUS_ID = 1) binds the optical
+  * BOSA management bus to SoC I2C1 pads p0-8 (gpio0.9 = SCL) / p0-9
+  * (gpio0.10 = SDA). Overriding &pon_i2c preserves the i2c0 / i2c-pon bus name
+- * auto-discovered by zte_find_pon_i2c_bus() while freeing gpio0.8 for the
+- * RTL8221B hardware reset line.
++ * auto-discovered by zte_find_pon_i2c_bus() and leaves gpio0.8 alone: it
++ * switches the 1 V supply of the Wi-Fi chip on this board.
+  */
+ &pon_i2c {
+ 	scl-gpios = <&gpio0 9 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+@@ -165,11 +165,12 @@
+ 
+ 	/*
+ 	 * 2.5GbE PHY at MDIO0 address 1 with bus-level active-low hardware
+-	 * reset on gpio0.8 (p0-7). Realtek RTL8221B/RTL8226B probes natively
++	 * reset on gpio1.0 (p1-1), as in the OEM board table (vid=63/127,
++	 * PHY_RST) and on F7615MV30. Realtek RTL8221B/RTL8226B probes natively
+ 	 * via Clause 45; alternate ZTE ZX279051 BOM batches (MMD 7.2 = 0x84b9)
+ 	 * are auto-detected by the C45 fallback in phy_device.c.
+ 	 */
+-	reset-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
++	reset-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
+ 	reset-delay-us = <50000>;
+ 	reset-post-delay-us = <300000>;
+ 
+-- 
+2.53.0.windows.2
+

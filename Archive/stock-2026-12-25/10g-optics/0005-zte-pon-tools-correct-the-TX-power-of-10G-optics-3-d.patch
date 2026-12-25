@@ -1,0 +1,262 @@
+From b79fa48b9c8faad10046e80e4207b5681616b0d3 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 06:06:59 +0800
+Subject: [PATCH 5/8] zte-pon-tools: correct the TX power of 10G optics, 3 dB
+ too low
+
+The GN28L96 and GN28L97, and the GN28L95 in a 10G mode, count the TX power
+in steps of 0.2 uW and not 0.1 uW. Use that for the display and for the
+value in OMCI. The light itself was always right.
+
+The value for the OLT in EPON modes (OAM) stays as it was, the reading of the
+module plus ddm_tx_offset: what the stock firmware sends there is not known.
+
+Whoever has set ddm_tx_offset to about 3 because of this has to set it back
+to 0; in EPON modes this also lowers the value for the OLT. The help text says
+so. The gauge in LuCI allows +9 dBm for XGS-PON and symmetric 10G-EPON.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../resources/view/zte-pon/config.js          |  2 +-
+ .../resources/view/zte-pon/status.js          |  2 +-
+ .../luci-static/resources/zte-pon/api.js      |  9 +++--
+ .../luci-app-zte-pon/po/zh_Hans/zte-pon.po    |  3 ++
+ package/zte/zte-pon-tools/src/epon_oam.c      |  2 +-
+ package/zte/zte-pon-tools/src/omci_mib.c      |  6 ++--
+ package/zte/zte-pon-tools/src/ponctl.c        |  3 +-
+ package/zte/zte-pon-tools/src/uci_cfg.c       | 34 +++++++++++++++----
+ package/zte/zte-pon-tools/src/zte_pond.h      |  6 ++--
+ 9 files changed, 49 insertions(+), 18 deletions(-)
+
+diff --git a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
+index 785453c54a..f7c5ef401e 100644
+--- a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
++++ b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
+@@ -441,7 +441,7 @@ return view.extend({
+ 		o.rmempty = true;
+ 
+ 		o = s.taboption('general', form.Value, 'ddm_tx_offset', _('TX Optical Power Offset (dB)'),
+-			_('Optional DDM display/OMCI compensation offset (-20 to +20 dB) to align raw SFF-8472 A2h readings with OEM or an optical power meter.'));
++			_('Optional correction (-20 to +20 dB) for the displayed and reported TX power. 10G modules no longer read 3 dB too low: if you set about 3 here because of that, set it back to 0. In EPON modes the value sent to the OLT is not corrected, only this offset is added to it.'));
+ 		o.placeholder = '0';
+ 		o.default = '0';
+ 		o.validate = validDdmOffset;
+diff --git a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/status.js b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/status.js
+index c21c52db62..ef429091f2 100644
+--- a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/status.js
++++ b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/status.js
+@@ -800,7 +800,7 @@ return view.extend({
+ 			]),
+ 			E('div', { 'class': 'zpon-ddm-grid' }, [
+ 				api.renderDdmGauge('rx', ddmValid ? opt.rx_power_dbm : null),
+-				api.renderDdmGauge('tx', ddmValid ? opt.tx_power_dbm : null),
++				api.renderDdmGauge('tx', ddmValid ? opt.tx_power_dbm : null, drv.mode),
+ 				api.renderDdmGauge('bias', ddmValid ? opt.tx_bias_ma : null),
+ 				api.renderDdmGauge('temp', ddmValid ? opt.temp_c : null),
+ 				api.renderDdmGauge('vcc', ddmValid ? opt.vcc_v : null)
+diff --git a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/zte-pon/api.js b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/zte-pon/api.js
+index 1486c5f1d8..a6c27e5e63 100644
+--- a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/zte-pon/api.js
++++ b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/zte-pon/api.js
+@@ -343,7 +343,7 @@ function clamp(v, lo, hi) {
+ 	return Math.max(lo, Math.min(hi, v));
+ }
+ 
+-function ddmSpec(kind) {
++function ddmSpec(kind, mode) {
+ 	var specs = {
+ 		rx: {
+ 			title: _('RX Optical Power'),
+@@ -401,11 +401,14 @@ function ddmSpec(kind) {
+ 			warnMax: 3.55
+ 		}
+ 	};
++	/* 10G upstream lasers may send up to +9 dBm */
++	if (mode === 'xgspon' || mode === '10gepon_sym')
++		Object.assign(specs.tx, { max: 11, safeMax: 9, warnMax: 10 });
+ 	return specs[kind];
+ }
+ 
+-function renderDdmGauge(kind, rawVal) {
+-	var spec = ddmSpec(kind);
++function renderDdmGauge(kind, rawVal, mode) {
++	var spec = ddmSpec(kind, mode);
+ 	var num = (rawVal === null || rawVal === undefined || rawVal === '') ? NaN : Number(rawVal);
+ 	var hasVal = isFinite(num);
+ 	var span = spec.max - spec.min;
+diff --git a/package/zte/luci-app-zte-pon/po/zh_Hans/zte-pon.po b/package/zte/luci-app-zte-pon/po/zh_Hans/zte-pon.po
+index 8fb96b753d..ac25f2d9f0 100644
+--- a/package/zte/luci-app-zte-pon/po/zh_Hans/zte-pon.po
++++ b/package/zte/luci-app-zte-pon/po/zh_Hans/zte-pon.po
+@@ -1602,6 +1602,9 @@ msgstr "发射光功率偏移 (dB)"
+ msgid "Optional DDM display/OMCI compensation offset (-20 to +20 dB) to align raw SFF-8472 A2h readings with OEM or an optical power meter."
+ msgstr "可选 DDM 显示/OMCI 补偿偏移（-20 至 +20 dB），用于将原始 SFF-8472 A2h 读数与原厂页面或光功率计对齐。"
+ 
++msgid "Optional correction (-20 to +20 dB) for the displayed and reported TX power. 10G modules no longer read 3 dB too low: if you set about 3 here because of that, set it back to 0. In EPON modes the value sent to the OLT is not corrected, only this offset is added to it."
++msgstr "可选：修正显示和上报的发射光功率（-20 至 +20 dB）。10G 光模块的读数不再偏低 3 dB：如果之前因此在这里填了约 3，请改回 0。EPON 模式下上报给 OLT 的数值不做此修正，只加上这里的偏移。"
++
+ msgid "Enter a numeric offset in dB between -20 and +20 (up to 2 decimal places)."
+ msgstr "请输入 -20 到 +20 之间的 dB 数值偏移（最多 2 位小数）。"
+ 
+diff --git a/package/zte/zte-pon-tools/src/epon_oam.c b/package/zte/zte-pon-tools/src/epon_oam.c
+index 2015f332cd..7cee2037f2 100644
+--- a/package/zte/zte-pon-tools/src/epon_oam.c
++++ b/package/zte/zte-pon-tools/src/epon_oam.c
+@@ -231,7 +231,7 @@ static void oam_fill_optical_ddm(const struct zte_pond_ctx *ctx, uint8_t out[10]
+ {
+ 	uint8_t a2[10] = { 0 };
+ 
+-	if (zte_read_bosa_ddm_raw(ctx->cfg.i2c_bus, a2, NULL) &&
++	if (zte_read_bosa_ddm_raw(ctx->cfg.i2c_bus, a2, NULL, 0) &&
+ 	    (a2[0] | a2[1] | a2[2] | a2[3] | a2[4] |
+ 	     a2[5] | a2[6] | a2[7] | a2[8] | a2[9]) != 0U) {
+ 		uint16_t tx_raw = oam_scale_optical_uw10(
+diff --git a/package/zte/zte-pon-tools/src/omci_mib.c b/package/zte/zte-pon-tools/src/omci_mib.c
+index f26a1e7608..fbd464c759 100644
+--- a/package/zte/zte-pon-tools/src/omci_mib.c
++++ b/package/zte/zte-pon-tools/src/omci_mib.c
+@@ -833,6 +833,7 @@ static bool anig_read_and_encode_ddm(struct zte_pond_ctx *ctx,
+ 				     uint8_t tlv15[15])
+ {
+ 	uint8_t a2[10] = { 0 };
++	char chip[32];
+ 	int16_t temp_256 = 11520; /* 45.0 C fallback */
+ 	int16_t vcc_20mv = 165;   /* 3.30 V fallback */
+ 	uint16_t bias_2ua = 7500; /* 15.0 mA fallback */
+@@ -841,13 +842,14 @@ static bool anig_read_and_encode_ddm(struct zte_pond_ctx *ctx,
+ 	int16_t rx_002dbm, tx_002dbm, rx_002dbu, tx_002dbu;
+ 	bool live;
+ 
+-	live = zte_read_bosa_ddm_raw(ctx->cfg.i2c_bus, a2, NULL);
++	live = zte_read_bosa_ddm_raw(ctx->cfg.i2c_bus, a2, chip, sizeof(chip));
+ 	if (live) {
+ 		uint16_t vcc_raw = get_be16(&a2[2]);
+ 		uint16_t bias_raw = get_be16(&a2[4]);
+ 		uint16_t tx_raw = get_be16(&a2[6]);
+ 		uint16_t rx_raw = get_be16(&a2[8]);
+-		double tx_mw = (double)tx_raw * 0.0001;
++		double tx_mw = (double)tx_raw * 0.0001 *
++			       zte_bosa_tx_scale(chip, (int)ctx->cfg.pon_mode);
+ 		double rx_mw = (double)rx_raw * 0.0001;
+ 
+ 		temp_256 = (int16_t)get_be16(&a2[0]);
+diff --git a/package/zte/zte-pon-tools/src/ponctl.c b/package/zte/zte-pon-tools/src/ponctl.c
+index eddebdf946..885806a993 100644
+--- a/package/zte/zte-pon-tools/src/ponctl.c
++++ b/package/zte/zte-pon-tools/src/ponctl.c
+@@ -520,9 +520,10 @@ static void read_optical_telemetry(int bus_override, int mode_hint,
+ 				opt->vcc_v = (double)vcc_raw * 0.0001;
+ 				opt->tx_bias_ma = (double)bias_raw * 0.002;
+ 				opt->tx_power_raw_dbm = mw_to_dbm(tx_mw);
++				tx_mw *= zte_bosa_tx_scale(opt->chip, mode_hint);
+ 				opt->rx_power_raw_dbm = mw_to_dbm(rx_mw);
+ 				opt->tx_power_dbm = (tx_mw > 0.0001)
+-					? (opt->tx_power_raw_dbm + opt->ddm_tx_offset_db)
++					? (mw_to_dbm(tx_mw) + opt->ddm_tx_offset_db)
+ 					: opt->tx_power_raw_dbm;
+ 				opt->rx_power_dbm = (rx_mw > 0.0001)
+ 					? (opt->rx_power_raw_dbm + opt->ddm_rx_offset_db)
+diff --git a/package/zte/zte-pon-tools/src/uci_cfg.c b/package/zte/zte-pon-tools/src/uci_cfg.c
+index 9a5f217661..af12a8b55e 100644
+--- a/package/zte/zte-pon-tools/src/uci_cfg.c
++++ b/package/zte/zte-pon-tools/src/uci_cfg.c
+@@ -2050,13 +2050,32 @@ bool zte_bosa_calib_status_ok(const char *status)
+ 		!strcmp(status, "already_calibrated"));
+ }
+ 
+-bool zte_bosa_is_calibrated(int bus)
++/*
++ * mW per step of the TX power register, in units of the usual 0.1 uW: ZTE's
++ * 10G transmitters count in 0.2 uW, as the stock firmware does for them.
++ */
++unsigned int zte_bosa_tx_scale(const char *chip, int pon_mode)
++{
++	if (strstr(chip, "GN28L96") || strstr(chip, "GN28L97"))
++		return 2U;
++	if (strstr(chip, "GN28L95") &&
++	    (pon_mode == ZTE_PON_MODE_XGPON || pon_mode == ZTE_PON_MODE_XGSPON ||
++	     pon_mode == ZTE_PON_MODE_10GEPON_ASYM ||
++	     pon_mode == ZTE_PON_MODE_10GEPON_SYM))
++		return 2U;
++	return 1U;
++}
++
++bool zte_bosa_is_calibrated(int bus, char *chip, size_t chip_sz)
+ {
+ 	FILE *fp;
+ 	char line[256];
+ 	char status[32] = "";
+ 	int calib_bus = -1;
+ 
++	if (chip && chip_sz)
++		chip[0] = '\0';
++
+ 	fp = fopen(ZTE_PON_CALIB_STATE, "r");
+ 	if (!fp)
+ 		return false;
+@@ -2079,6 +2098,8 @@ bool zte_bosa_is_calibrated(int bus)
+ 
+ 			if (end != eq && !*end && value >= 0 && value < INT_MAX)
+ 				calib_bus = (int)value;
++		} else if (!strcmp(line, "calib_chip") && chip && chip_sz) {
++			snprintf(chip, chip_sz, "%s", eq);
+ 		}
+ 	}
+ 	fclose(fp);
+@@ -2090,12 +2111,13 @@ bool zte_bosa_is_calibrated(int bus)
+ 	return true;
+ }
+ 
+-bool zte_read_bosa_ddm_raw(int bus_override, uint8_t a2_60[10], int *bus_out)
++bool zte_read_bosa_ddm_raw(int bus_override, uint8_t a2_60[10],
++			   char *chip, size_t chip_sz)
+ {
+ 	int bus = -1;
+ 
+-	if (bus_out)
+-		*bus_out = -1;
++	if (chip && chip_sz)
++		chip[0] = '\0';
+ 	if (!a2_60)
+ 		return false;
+ 	memset(a2_60, 0, 10U);
+@@ -2112,11 +2134,9 @@ bool zte_read_bosa_ddm_raw(int bus_override, uint8_t a2_60[10], int *bus_out)
+ 		bus = zte_find_active_pon_i2c_bus(-1);
+ 	if (bus < 0)
+ 		return false;
+-	if (bus_out)
+-		*bus_out = bus;
+ 	if (zte_is_calib_lock_active())
+ 		return false;
+-	if (!zte_bosa_is_calibrated(bus))
++	if (!zte_bosa_is_calibrated(bus, chip, chip_sz))
+ 		return false;
+ 
+ #ifdef __linux__
+diff --git a/package/zte/zte-pon-tools/src/zte_pond.h b/package/zte/zte-pon-tools/src/zte_pond.h
+index 375951af93..3ec42048a4 100644
+--- a/package/zte/zte-pon-tools/src/zte_pond.h
++++ b/package/zte/zte-pon-tools/src/zte_pond.h
+@@ -215,7 +215,8 @@ void zte_format_sn_8b(const uint8_t sn8[8], char *out, size_t out_sz);
+ bool zte_parse_mac_str(const char *s, uint8_t mac[6]);
+ bool zte_is_calib_lock_active(void);
+ bool zte_bosa_calib_status_ok(const char *status);
+-bool zte_bosa_is_calibrated(int bus);
++bool zte_bosa_is_calibrated(int bus, char *chip, size_t chip_sz);
++unsigned int zte_bosa_tx_scale(const char *chip, int pon_mode);
+ int zte_find_pon_i2c_bus(void);
+ int zte_find_gpon_i2c_bus(void);
+ bool zte_has_dual_bob_optics(void);
+@@ -224,7 +225,8 @@ bool zte_has_aux_bob_epon(void);
+ bool zte_mode_uses_aux_bob(int mode);
+ int zte_detect_active_pon_mode(const char *pon_cfg_path);
+ int zte_find_active_pon_i2c_bus(int mode_hint);
+-bool zte_read_bosa_ddm_raw(int bus_override, uint8_t a2_60[10], int *bus_out);
++bool zte_read_bosa_ddm_raw(int bus_override, uint8_t a2_60[10],
++			   char *chip, size_t chip_sz);
+ 
+ /* Mode / tuning helpers */
+ uint8_t zte_mode_from_str(const char *s);
+-- 
+2.53.0.windows.2
+

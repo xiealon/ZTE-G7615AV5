@@ -1,0 +1,33 @@
+From 3ab1d256b92b952683e391fa84df5ee91f627d30 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:59:45 +0800
+Subject: [PATCH 10/10] zte: g1615: correct the comment on the burst enable
+ polarity
+
+The driver writes 1 on every board without a separate GPON BoB now, so the
+property is no longer what keeps the ONU from staying in O3. No change in the
+device tree itself.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts
+index 32b2916ecb..409a875d91 100644
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts
+@@ -210,8 +210,8 @@
+ /*
+  * GN25L95 laser TX power-down on gpio2.2 (p2-2), active-low.
+  * Stock G1615 is a single-BOSA pure GPON board; its BEN polarity is
+- * 0x980ec BIT(0) = 1 (OEM "polar ben 1").  Without this the driver
+- * writes BIT(0) = 0 and the ONU stays in O3 (no valid PLOAMu upstream).
++ * 0x980ec BIT(0) = 1 (OEM "polar ben 1"), which is also what the driver
++ * writes by default on a board without a separate GPON BoB.
+  */
+ &pon_port {
+ 	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
+-- 
+2.53.0.windows.2
+

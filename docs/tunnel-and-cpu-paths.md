@@ -12,7 +12,7 @@
 | WireGuard（`wg0`） | 无（ChaCha20 在 CPU） | 隧道网卡作为 flowtable 纯软件成员，双向走软件快转（319/736/737/741 + fw4 007） |
 | IPsec xfrm 接口 | 加解密可走 BTTL SEC；转发无 | 同上，xfrm/vti 进 flowtable 软件快转 |
 | OpenVPN（`tun` / DCO `ovpn`）、用户态 TUN 代理 | 无 | 同上；`ovpn` 保持 NEIGH 发送（多 peer 需要路由 nexthop） |
-| VXLAN | 原厂有 VXLAN-WAN 上行封装（PC 3714..3851）；下行未核实 | 软件快转（vxlan 网卡进 flowtable） |
+| VXLAN | 原厂有 VXLAN-WAN 双向：上行封装 PC 3714..3851；下行由 SPA 的 UDF 表匹配 UDP 4789，解封装微码未跟踪 | 软件快转（vxlan 网卡进 flowtable） |
 | EoGRE（gretap，GRE 0x6558） | 只有 `mcode_intel` 有，两个方向都有（解封装 PC 2838..2976，封装 2991..3046）；AV5 / G1615 原厂微码里没有，G100P 原厂微码未评估 | 软件快转（gretap 进 flowtable） |
 | L2TP / PPTP 客户端 | 微码有双向代码，但原厂驱动从不写封装模板表（SDT 0x2a），原厂上行不在硬件；下行未核实 | CPU（PPP 路径） |
 | GRE / 裸 ESP 穿透（不终结） | 无：快速键只有 TCP/UDP，其它协议在异常计数表里记为上送 | CPU（NAT-T IPsec 是 UDP，已硬件卸载） |
@@ -58,8 +58,9 @@
 ## 网卡的 `NETIF_F_SG` 与单缓冲发送（G29）
 
 - IDM 发送描述符（`struct zx279133_idm_desc`）只有一个 32 位缓冲地址和长度，没有链式字段。
-- 原厂 `plat_132.ko` 的 `idm_cpu_tx` 只映射一个缓冲；`net_tcp_gso_tx` 为每个分段新分配一个 nbuf，
-  拷贝头和负载后软件算校验和（`net_gso_checksum_upload`）。原厂也没有多缓冲发送。
+- 原厂 `plat_132.ko` 的 `idm_cpu_tx` 只映射一个缓冲；为每个分段新分配一个 nbuf、
+  拷贝头和负载后软件算校验和的 `net_tcp_gso_tx` 只有 G100P 固件里有。AV5 的 `net_gso_tx` 是测速用的发包器：
+  只拷贝包头，负载清零，由硬件重复发送同一个缓冲，不能用于真实数据。原厂也没有多缓冲发送。
 - 上游 `7de14a2cae` 起，有线口、PON 口、伴随桥 LAN 口和 DSA conduit 都声明 `NETIF_F_SG`，好让 `br-lan` 和
   VLAN 设备保留 GSO：本机 TCP 以大包走过协议栈和网桥。各网卡的 `ndo_features_check` 在发送前去掉 SG，内核在
   驱动发送函数之前就切成线性分段，所以进驱动的仍是单缓冲帧，不是硬件分散/聚集。
@@ -135,7 +136,7 @@ ZX279133 链字 `0x010805c7923e4be0`（未命中目标 `9340`）、ZX279132 链�
 | 类型 | 原厂微码 | 原厂驱动（`np.ko`） | 原厂是否硬件卸载 | ZWRT-Mod |
 |---|---|---|---|---|
 | DS-Lite / 4in6 | `mcode_intel`：封装 3079..3120（288 `CBR ->3079 if r32[30+:2]==1`），解封装剥头 3047..3070（805 `==2`）；`mcode_mtk`：2496..（343）/ 2464..（858） | `dslite_sip/dip/hl_table_set` 写 SDT 0x14/0x15/0x19；`wanid_table_write` 写 SDT 0x02，第 3 字 bits 31:30 = 1 封装 / 2 解封装 | **双向** | 已硬件（`zfp-tnl`，含 PPPoE+4in6） |
-| VXLAN-WAN（运营商 WAN 跑在 VXLAN 里） | `mcode_intel`：上行封装 3714..3851（320 `CALL 3714 if r32.24`，IPv6 外层 3715 `if r32.25`，3719 查 SDT 0x11，3770 查 0x40）；`mcode_mtk`：3118..（375）。三份 `mcode_mtk` 与 `mcode_intel` 里都没找到下行解封装：没有 UDP 4789 / VNI 比较，也没有剥 50/70 字节的立即数（只看了立即数，未证明不存在） | `vxlan_mac/ip/udp_table_set` 写 SDT 0x0f/0x10/0x11；G100P 另有 IPv6 外层 0x40/0x41/0x42（AV5 没有）；WANID 第 3 字 bits 25:24；`zte_api_fast_l3_session_add` 里有 `isUpVxlanFlag` / `isDnVxlanFlag`（只打印）和 `isVxlanv6` | 上行封装：**是**。下行：**未核实** | 没做（驱动只清 VXLAN 模式位）；`vxlan` 网卡走软件快转 |
+| VXLAN-WAN（运营商 WAN 跑在 VXLAN 里） | `mcode_intel`：上行封装 3714..3851（320 `CALL 3714 if r32.24`，IPv6 外层 3715 `if r32.25`，3719 查 SDT 0x11，3770 查 0x40）；`mcode_mtk`：3118..（375）。三份 `mcode_mtk` 与 `mcode_intel` 里都没找到下行解封装：没有 UDP 4789 / VNI 比较，也没有剥 50/70 字节的立即数（只看了立即数）。4789 的匹配不在微码里，而在 SPA 的 UDF 表：命中后跳到微码入口 0x3E，该入口的解封装代码未跟踪 | `vxlan_mac/ip/udp_table_set` 写 SDT 0x0f/0x10/0x11；G100P 另有 IPv6 外层 0x40/0x41/0x42（AV5 没有）；WANID 第 3 字 bits 25:24；`zte_api_fast_l3_session_add` 里有 `isUpVxlanFlag` / `isDnVxlanFlag`（只打印）和 `isVxlanv6`；`tm_vxlan_udf_table_set` 把 UDP 4789 和入口 0x3E 写进 SPA UDF 表。内核在 `hff_vxlan_dw_power` 打开时生成下行表项 | **双向**（下行解封装微码未跟踪）。AV5 / G1615 / G100L 默认关，由 `cspd` 打开；G100P 驱动初始化时就打开 | 没做（驱动只清 VXLAN 模式位）；`vxlan` 网卡走软件快转 |
 | EoGRE（gretap，GRE 0x6558） | 只有 `mcode_intel` 有，而且**两个方向都有**：入口 42/591 `BR 2838 if r11.9`（r11 来自 meta+92），2868 比较 GRE 协议 0x6558，2838..2976 剥外层并按内层重查流表；出口 2991..3046（341/888 `BR 2991 if c9.21`）在原帧前插入 24 字节（IPv4 20 + GRE 4，头内容来自 3006/3008 的查表结果，表号未认出），3018 用 op 0x68 算外层校验和，3023 写 0x0800，3024..3036 再加外层以太网头（可带 VLAN）。三份 `mcode_mtk` 两个方向都没有 | 三份都没有函数写 SDT 0x18（`GRE`） | AV5 / G1615：**否**（微码里没有）。G100P：未评估 | 没做；`gretap` 走软件快转 |
 | L2TP / PPTP（PPP over UDP 1701 / 增强 GRE） | 两份都有完整代码。`mcode_intel`：入口解析 3131..3162（638 `CALL 3131 if c11.5`；3136 比较 UDP 1701，3150 比较 proto 47，3137/3151 比较 PPP 0x0021）；出口剥头 3163..3199（806 `CBR ->3163 if r28.31`）；上行封装 3200..3269（289 `CBR ->3200 if r29.31`，3219 查 SDT 0x2a，3230/3231 外层 TTL+proto `0x4011` / `0x402f`）。`mcode_mtk` 2548..2686 同构（整体偏移 -583）（2553/2567 比较，2636 查 SDT 0x2a） | **三份 `np.ko` 都没有生产代码写 SDT 0x29 / 0x2a**。流表项（`fast_table_entry_print`）有 `l2tp`（半字 28 bit 10）、`l2tp_tunnel_id`（字 0 bits 30:26）、`l2tp_action0/1`（字 0 / 字 16 的 bit 31），与微码的 r29[26+:5]、r29.31、r28.31 对得上。G100P 那份 `fast_hashinfo_set` 有一处写 bits 30:26 的 `bfi`，AV5 那份没有 | 上行：**否**（封装要读 SDT 0x2a 模板，原厂从不写）。下行：剥头只靠流表项位，不查表，原厂可能在用，**未核实** | 不做 |
 | 6in4 / 6rd | 没有查 SDT 0x16 / 0x26 的字，没有 IP proto 41 比较 | 没有写入函数；`tm_6rd_sip_set` 只打印 "not support now"；`g_v6rdSet` / `g_v6rdDel` 是没有代码引用的 1 字节变量 | 否 | 软件快转 |
@@ -144,16 +145,15 @@ ZX279133 链字 `0x010805c7923e4be0`（未命中目标 `9340`）、ZX279132 链�
 | IPsec | PPU 不转发 ESP；原厂 `ipsec.ko` 是 BTTL SEC 加解密引擎（ESP/AH 编解码，`cbc/ctr/gcm/ccm(aes)`） | — | 只加解密，不转发 | 加解密已用 BTTL SEC（257/258）；转发走软件快转 |
 
 ### 结论
-- 在已评估的原厂镜像（AV5 两个版本、G1615）里，能证明双向硬件卸载的隧道只有 DS-Lite / 4in6，
+- 在已评估的原厂镜像（AV5 两个版本、G1615）里，微码也核实过的双向硬件卸载隧道只有 DS-Lite / 4in6，
   ZWRT-Mod 已经在硬件里做了。
 - 内核的 nft 流永远是双向的（`NF_FLOW_HW_BIDIRECTIONAL`），任一方向不能硬件化，整条流都不下发。
   所以只有一个方向的原厂代码单独拿不到硬件流。
 - 还没定的三项：
-  - **VXLAN-WAN**：上行封装确定。下行在微码里没找到专用解封装，但上面的扫描只看立即数，而 L2TP 剥头
-    用的是寄存器里的长度，所以"没有下行"并没有证明。原厂 `zte_api_fast_l3_session_add` 的
-    `isDnVxlanFlag`、`vxlan_in_pkt_cnt` 计数、`tm_vxlan_udf_table_set` 的用途都还没查清。
-    如果下行也在硬件里，它就是一项原厂双向而我们没做的类型。另外它是运营商 WAN 模式（ONT 的 WAN
-    跑在 VXLAN 里），不是 OpenWrt 普通 `vxlan` 网卡的用法。
+  - **VXLAN-WAN**：原厂驱动双向都支持。下行由 SPA 的 UDF 表匹配 UDP 4789 并跳到微码入口 0x3E
+    （`np.ko` 的 `tm_vxlan_udf_table_set`），内核生成下行表项（`hff_vxlan_dw_power`）；入口 0x3E 处的
+    解封装微码没有跟踪，这一步还没有证明。AV5、G1615、G100L 默认关闭，G100P 默认打开。
+    它是运营商 WAN 模式（ONT 的 WAN 跑在 VXLAN 里），不是 OpenWrt 普通 `vxlan` 网卡的用法，我们不做。
   - **EoGRE**：`mcode_intel` 两个方向都有，但三份 `mcode_mtk` 都没有，三份 `np.ko` 也没有写 GRE 表的代码。
     G100P 原厂微码 `mcode_mtk7992.bin` 没有评估。
   - **L2TP / PPTP**：上行封装原厂不可能在用（没人写 SDT 0x2a），所以最多是单向（下行），不是双向候选。

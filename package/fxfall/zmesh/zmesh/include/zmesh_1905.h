@@ -50,11 +50,16 @@ extern "C" {
 #define ZMESH_TLV_AL_MAC                0x01U
 #define ZMESH_TLV_MAC_ADDR              0x02U
 #define ZMESH_TLV_DEVICE_INFO           0x03U
+#define ZMESH_TLV_1905_NEIGHBOR         0x07U
+#define ZMESH_TLV_LINK_METRIC_QUERY     0x08U
+#define ZMESH_TLV_TX_LINK_METRIC        0x09U
+#define ZMESH_TLV_RX_LINK_METRIC        0x0AU
+#define ZMESH_TLV_VENDOR_SPECIFIC       0x0BU
+#define ZMESH_TLV_LINK_METRIC_RESULT    0x0CU
 #define ZMESH_TLV_SEARCHED_ROLE         0x0DU
 #define ZMESH_TLV_AUTOCFG_FREQ_BAND     0x0EU
 #define ZMESH_TLV_SUPPORTED_ROLE        0x0FU
 #define ZMESH_TLV_SUPPORTED_FREQ_BAND   0x10U
-#define ZMESH_TLV_VENDOR_SPECIFIC       0x0BU
 #define ZMESH_TLV_WSC                   0x11U
 #define ZMESH_TLV_SUPPORTED_SERVICE     0x80U
 #define ZMESH_TLV_SEARCHED_SERVICE      0x81U
@@ -70,6 +75,7 @@ extern "C" {
 #define ZMESH_TLV_ASSOC_STA_LINK_METRIC 0x96U
 #define ZMESH_TLV_STEERING_REQ          0x9BU
 #define ZMESH_TLV_STEERING_BTM_RPT      0x9EU
+#define ZMESH_TLV_AP_CAP                0xA1U
 #define ZMESH_TLV_ASSOC_STA_TRAFFIC_STATS 0xA2U
 #define ZMESH_TLV_MULTIAP_PROFILE       0xB3U
 #define ZMESH_TLV_EXT_ASSOC_STA_METRIC  0xC8U
@@ -110,7 +116,8 @@ typedef enum {
 	ZMESH_EXT_SUB_SERIAL        = 0x08,
 	ZMESH_EXT_SUB_ROAM_FLUSH    = 0x09,
 	ZMESH_EXT_SUB_NEIGHBOR_LIST = 0x0A,
-	ZMESH_EXT_SUB_FT_CONFIG     = 0x0B
+	ZMESH_EXT_SUB_FT_CONFIG     = 0x0B,
+	ZMESH_EXT_SUB_RADIO_STATE   = 0x0C
 } zmesh_ext_subtype_t;
 
 #define ZMESH_EXT_CAP_EASYMESH_R2       (1U << 0)
@@ -123,6 +130,11 @@ typedef enum {
 #define ZMESH_EXT_CAP_CONTROLLER_READY  (1U << 7)
 /* Agent takes one WSC TLV per band in an M2 and applies them as one change */
 #define ZMESH_EXT_CAP_WSC_PER_BAND      (1U << 8)
+/* Agent can use an 802.11s backhaul (zmesh_wsc_backhaul in the M2) */
+#define ZMESH_EXT_CAP_BACKHAUL          (1U << 9)
+/* Takes the radio settings in the M2 (WSC extension 0x02), reports RADIO_STATE */
+#define ZMESH_EXT_CAP_RADIO_CFG         (1U << 10)
+#define ZMESH_EXT_CAP_ACL               (1U << 11) /* takes the MAC list in an M2 */
 
 typedef enum {
 	ZMESH_2PC_PREPARE  = 1,
@@ -203,6 +215,64 @@ struct zmesh_btm_report_ev {
 };
 
 /*
+ * Wireless backhaul settings of the controller, a vendor extension (OUI
+ * 02:5A:4D) in the Encrypted Settings of an M2: mode, channel, ID length, ID,
+ * key.
+ */
+#define ZMESH_BH_MODE_WIRED    0U
+#define ZMESH_BH_MODE_AUTO     1U	/* wireless while there is no wired path */
+#define ZMESH_BH_MODE_WIRELESS 2U
+
+struct zmesh_wsc_backhaul {
+	bool    present;
+	uint8_t mode;
+	uint8_t channel;
+	char    mesh_id[33];
+	char    key[64];
+};
+
+/*
+ * Radio settings the controller manages on an agent, another vendor extension
+ * in the Encrypted Settings of an M2 (ZMESH_EXT_CAP_RADIO_CFG). Always the
+ * complete state: what is not in it is not managed.
+ */
+#define ZMESH_WSC_POLICY_11K   (1U << 0)
+#define ZMESH_WSC_POLICY_11V   (1U << 1)
+#define ZMESH_WSC_POLICY_11R   (1U << 2)
+#define ZMESH_WSC_POLICY_VALID (1U << 7)
+
+struct zmesh_wsc_radio_cfg {
+	bool                      present;
+	uint8_t                   policy;
+	uint16_t                  mdid;
+	uint8_t                   count;
+	struct zmesh_radio_cfg_ir r[ZMESH_MAX_RADIO_CFG];
+};
+
+/*
+ * MAC list in an M2 (ZMESH_EXT_CAP_ACL), at most as many as the page takes.
+ * Not present: keep what is there. An empty one: no list any more.
+ */
+#define ZMESH_WSC_MAX_ACL      32U
+#define ZMESH_WSC_ACL_OFF      0U
+#define ZMESH_WSC_ACL_ALLOW    1U
+#define ZMESH_WSC_ACL_DENY     2U
+
+struct zmesh_wsc_acl {
+	bool    present;
+	uint8_t policy;
+	uint8_t count;
+	uint8_t macs[ZMESH_WSC_MAX_ACL][6];
+};
+
+/* No radar channels: a backhaul must not wait for a CAC or leave on a radar */
+static inline bool zmesh_bh_channel_ok(uint8_t ch)
+{
+	return (ch >= 36U && ch <= 48U && ch % 4U == 0U) ||
+	       (ch >= 149U && ch <= 165U && ch % 4U == 1U);
+}
+
+/*
  * Caller-owned WSC M1-M2 session state (keeps function stack frames < 700 B
  * to satisfy -Wframe-larger-than=1536 on embedded musl targets).
  */
@@ -218,15 +288,35 @@ struct zmesh_wsc_session {
 	uint8_t wrap_key[16];
 	uint8_t m1_raw[768];
 	size_t  m1_len;
-	uint8_t scratch[768];
+	uint8_t scratch[1152];
 	uint16_t peer_auth_flags;
 	uint16_t peer_encr_flags;
 	uint8_t peer_rf_bands;
 	char    peer_vendor[32];
 	char    peer_model[48];
 	char    peer_serial[32];
+	struct zmesh_wsc_backhaul bh; /* M2: to send once, or received */
+	struct zmesh_wsc_radio_cfg rcfg; /* the same */
+	struct zmesh_wsc_acl acl; /* the same for the MAC list */
 	bool    active;
 };
+
+/* "HE80" -> ZMESH_GEN_HE, 80; false for "", "auto" and anything else */
+bool        zmesh_htmode_parse(const char *htmode, uint8_t *gen, uint16_t *width);
+/* The reverse; "" when the generation or the width is not known */
+void        zmesh_htmode_format(char out[12], uint8_t gen, uint16_t width);
+
+/* Has a radio with these channels (zmesh_chan_bit()) a block of @width MHz with primary @ch? */
+bool        zmesh_chan_width_ok(uint64_t chans, uint8_t band, uint8_t ch, uint16_t width);
+
+/*
+ * Can the radio run this channel (0 = auto) and mode ("" = not known)? set:
+ * which of the two are new (ZMESH_SET_CHANNEL, ZMESH_SET_HTMODE). ZMESH_OK,
+ * ZMESH_ERR_CHANNEL, ZMESH_ERR_MODE, or ZMESH_ERR_NOT_READY when the radio
+ * has not reported its channels or modes.
+ */
+zmesh_err_t zmesh_radio_cfg_check(const struct zmesh_radio_ir *r, uint8_t set, uint8_t ch,
+				  const char *htmode);
 
 /* Core CMDU encode/decode */
 void        zmesh_cmdu_init(struct zmesh_cmdu_writer *w, uint8_t *buf, size_t cap,
@@ -273,6 +363,10 @@ zmesh_err_t zmesh_1905_build_topo_notif_assoc(uint8_t *buf, size_t cap, size_t *
 zmesh_err_t zmesh_1905_parse_client_assoc_event(const struct zmesh_tlv_index *tlvs,
 						const uint8_t fallback_al[6],
 						struct zmesh_client_assoc_ev *out);
+
+/* AP Metrics TLV 0x94 into the radio of @node with its BSSID; false when it has none */
+bool        zmesh_1905_apply_ap_metrics(const uint8_t *val, size_t len,
+					struct zmesh_node_ir *node);
 
 /* WSC 2.0 M1-M2 Enrollee & Registrar (omitted when -DZMESH_NO_WSC is set) */
 #ifndef ZMESH_NO_WSC
@@ -342,6 +436,12 @@ zmesh_err_t zmesh_ext_put_roam(struct zmesh_cmdu_writer *w,
 zmesh_err_t zmesh_ext_put_telemetry(struct zmesh_cmdu_writer *w,
 				    const struct zmesh_ext_telemetry_msg *tel, uint8_t flags);
 
+/*
+ * ZMESH_EXT_SUB_RADIO_STATE: every radio of the node as it sees it. Radios in
+ * @node are matched by RUID, then BSSID; those not in the message are removed.
+ */
+zmesh_err_t zmesh_ext_parse_radio_state(const uint8_t *payload, size_t len,
+					struct zmesh_node_ir *node);
 const uint8_t *zmesh_ext_find_sub(const struct zmesh_tlv_index *tlvs,
 				  zmesh_ext_subtype_t sub,
 				  uint8_t *flags_out, size_t *payload_len_out);

@@ -1,0 +1,258 @@
+From 1a550967aba1e730357f149a62d15b2ba857b1fa Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 06:06:58 +0800
+Subject: [PATCH 4/8] zte-pon-tools: correct some EPON OAM answers
+
+- Report the short model of the stock firmware unless onu_model or another
+  equipment_id is set.
+- Ignore vendor OAM with an OUI other than the configured one or 11:11:11:
+  ZTE's own messages have a different layout.
+- A width of 0 stands for 128 bytes, needed for ports with 30 VLANs.
+- Answer an unknown leaf with 0x87, and the protection times with 2 and 55
+  instead of 0.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ package/zte/luci-app-zte-pon/Makefile         |  2 +-
+ .../resources/view/zte-pon/config.js          |  2 +-
+ .../luci-app-zte-pon/po/zh_Hans/zte-pon.po    |  4 +--
+ package/zte/zte-pon-tools/src/epon_oam.c      | 35 +++++++++++++------
+ package/zte/zte-pon-tools/src/uci_cfg.c       | 30 ++++++++++++++++
+ package/zte/zte-pon-tools/src/zte_pond.h      |  8 ++---
+ 6 files changed, 63 insertions(+), 18 deletions(-)
+
+diff --git a/package/zte/luci-app-zte-pon/Makefile b/package/zte/luci-app-zte-pon/Makefile
+index 32181ff9fc..52dfce921a 100644
+--- a/package/zte/luci-app-zte-pon/Makefile
++++ b/package/zte/luci-app-zte-pon/Makefile
+@@ -7,7 +7,7 @@ LUCI_PKGARCH:=all
+ 
+ PKG_NAME:=luci-app-zte-pon
+ PKG_VERSION:=3.0.0
+-PKG_RELEASE:=59
++PKG_RELEASE:=60
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ include $(TOPDIR)/feeds/luci/luci.mk
+diff --git a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
+index 02be9a6664..785453c54a 100644
+--- a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
++++ b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
+@@ -631,7 +631,7 @@ return view.extend({
+ 		o.rmempty = true;
+ 
+ 		o = s.taboption('identity', form.Value, 'onu_model', _('EPON Short Model (c7/0001)'),
+-			_('Optional 4-byte ONU_Model reported in CTC Extended OAM c7/0001 (e.g. 769E for TEWA-769E). Blank uses the first 4 bytes of Equipment ID; CTC 3.0 always reports full Equipment ID in Extended_Model.'));
++			_('Optional 4-byte ONU_Model reported in CTC Extended OAM c7/0001 (e.g. 769E for TEWA-769E). Blank reports the short model of the stock firmware, or the first 4 characters of Equipment ID if you changed it. CTC 3.0 always reports the full Equipment ID in Extended_Model.'));
+ 		o.depends('mode', 'epon');
+ 		o.depends('mode', '10gepon_asym');
+ 		o.depends('mode', '10gepon_sym');
+diff --git a/package/zte/luci-app-zte-pon/po/zh_Hans/zte-pon.po b/package/zte/luci-app-zte-pon/po/zh_Hans/zte-pon.po
+index 999ac89896..8fb96b753d 100644
+--- a/package/zte/luci-app-zte-pon/po/zh_Hans/zte-pon.po
++++ b/package/zte/luci-app-zte-pon/po/zh_Hans/zte-pon.po
+@@ -1566,8 +1566,8 @@ msgstr "无法桥接已被自定义三层接口占用的光口子接口：%s。
+ msgid "EPON Short Model (c7/0001)"
+ msgstr "EPON 短型号（c7/0001）"
+ 
+-msgid "Optional 4-byte ONU_Model reported in CTC Extended OAM c7/0001 (e.g. 769E for TEWA-769E). Blank uses the first 4 bytes of Equipment ID; CTC 3.0 always reports full Equipment ID in Extended_Model."
+-msgstr "可选：CTC 扩展 OAM c7/0001 上报的 4 字节短型号（如 TEWA-769E 对应的 769E）。留空默认取 Equipment ID 前 4 字节；CTC 3.0 同时在 16 字节 Extended_Model 字段上报完整 Equipment ID。"
++msgid "Optional 4-byte ONU_Model reported in CTC Extended OAM c7/0001 (e.g. 769E for TEWA-769E). Blank reports the short model of the stock firmware, or the first 4 characters of Equipment ID if you changed it. CTC 3.0 always reports the full Equipment ID in Extended_Model."
++msgstr "可选：CTC 扩展 OAM c7/0001 上报的 4 字节短型号（如 TEWA-769E 对应的 769E）。留空则上报原厂固件的短型号；如果修改过 Equipment ID，则取其前 4 个字符。CTC 3.0 始终在 Extended_Model 字段上报完整 Equipment ID。"
+ 
+ msgid "EPON Authentication Mode"
+ msgstr "EPON 认证模式"
+diff --git a/package/zte/zte-pon-tools/src/epon_oam.c b/package/zte/zte-pon-tools/src/epon_oam.c
+index bdbd9ece61..2015f332cd 100644
+--- a/package/zte/zte-pon-tools/src/epon_oam.c
++++ b/package/zte/zte-pon-tools/src/epon_oam.c
+@@ -998,6 +998,12 @@ static void oam_mcast_ctrl_del_port(struct zte_oam_ctc_port *port,
+ 		port->mcast_ctrl_rec_len = 0U;
+ }
+ 
++/* A variable width of 0 stands for 128 bytes, the longest container */
++static uint8_t ctc_width(uint8_t len)
++{
++	return len == 128U ? 0U : len;
++}
++
+ static void handle_ctc_get(struct zte_pond_ctx *ctx,
+ 			   const uint8_t *p, size_t len)
+ {
+@@ -1050,8 +1056,9 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
+ 			/*
+ 			 * ONU-SN: 38 bytes (CTC 2.0/2.1) or 54 bytes (CTC 3.0,
+ 			 * adding 16-byte Extended_Model; matches OEM exoam_knl_v1).
+-			 * 4-byte short ONU_Model prefers explicit pon.main.onu_model
+-			 * and falls back to the first 4 bytes of equipment_id.
++			 * 4-byte short ONU_Model: pon.main.onu_model, or the stock
++			 * one of this unit (uci_cfg.c). With another equipment_id
++			 * the first 4 bytes of that.
+ 			 */
+ 			const char *short_model = ctx->cfg.onu_model[0] ?
+ 						  ctx->cfg.onu_model :
+@@ -1110,7 +1117,7 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
+ 			/* ServiceSLA */
+ 			if (ctx->oam_ctc.service_sla_len > 0U &&
+ 			    ctx->oam_ctc.service_sla_len <= sizeof(ctx->oam_ctc.service_sla)) {
+-				resp[roff++] = ctx->oam_ctc.service_sla_len;
++				resp[roff++] = ctc_width(ctx->oam_ctc.service_sla_len);
+ 				memcpy(&resp[roff], ctx->oam_ctc.service_sla,
+ 				       ctx->oam_ctc.service_sla_len);
+ 				roff += ctx->oam_ctc.service_sla_len;
+@@ -1160,9 +1167,10 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
+ 			memset(&resp[roff], 0, 7U);
+ 			roff += 7U;
+ 		} else if (branch == 0xc7U && leaf == 0x000fU) {
+-			/* OnuProtectionParameters (4B: t_los_opt + t_los_mac) */
++			/* OnuProtectionParameters (4B: t_los_opt + t_los_mac, stock values) */
+ 			resp[roff++] = 4U;
+-			memset(&resp[roff], 0, 4U);
++			oam_put_be16(&resp[roff], 2U);
++			oam_put_be16(&resp[roff + 2U], 55U);
+ 			roff += 4U;
+ 		} else if (branch == 0xc7U && leaf == 0x0011U) {
+ 			/* EthPortLinkState (1B: 0x01=Up) */
+@@ -1216,7 +1224,7 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
+ 
+ 				if (port->vlan_raw_len > 0U &&
+ 				    port->vlan_raw_len <= sizeof(port->vlan_raw)) {
+-					resp[roff++] = port->vlan_raw_len;
++					resp[roff++] = ctc_width(port->vlan_raw_len);
+ 					memcpy(&resp[roff], port->vlan_raw,
+ 					       port->vlan_raw_len);
+ 					roff += port->vlan_raw_len;
+@@ -1257,7 +1265,7 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
+ 					resp[roff++] = 1U;
+ 					resp[roff++] = 0x00U;
+ 				} else {
+-					resp[roff++] = n;
++					resp[roff++] = ctc_width(n);
+ 					memcpy(&resp[roff], port->mcast_tag_oper, n);
+ 					roff += n;
+ 				}
+@@ -1277,7 +1285,7 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
+ 
+ 				if (elen > sizeof(port->mcast_ctrl_entries))
+ 					elen = sizeof(port->mcast_ctrl_entries);
+-				resp[roff++] = (uint8_t)(3U + elen);
++				resp[roff++] = ctc_width((uint8_t)(3U + elen));
+ 				resp[roff + 0] = 0x03U; /* List */
+ 				resp[roff + 1] = port->mcast_ctrl_type;
+ 				resp[roff + 2] = port->mcast_ctrl_count;
+@@ -1369,7 +1377,7 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
+ 			oam_put_be32(&resp[roff], fec_val);
+ 			roff += 4U;
+ 		} else {
+-			resp[roff++] = 0x86U; /* Attribute unsupported */
++			resp[roff++] = 0x87U; /* Attribute unsupported */
+ 		}
+ 	}
+ 	resp[roff++] = 0x00U;
+@@ -1409,7 +1417,11 @@ static void handle_ctc_set(struct zte_pond_ctx *ctx,
+ 			}
+ 			break;
+ 		}
+-		if (w >= 0x80U) {
++		/* 128 bytes, also seen as 0x80; anything shorter is empty as ever */
++		if ((w == 0U || w == 0x80U) && branch == 0xc7U &&
++		    pos + 4U + 128U <= len) {
++			w = 128U;
++		} else if (w >= 0x80U) {
+ 			/* Parameterless actions carry 0x80 indication with 0 payload bytes */
+ 			if (w == 0x80U &&
+ 			    ((branch == 0xc9U && leaf == 0x0001U) ||
+@@ -1856,6 +1868,9 @@ static void handle_ctc_ext_oam(struct zte_pond_ctx *ctx,
+ 
+ 	if (len < 4U)
+ 		return;
++	/* ZTE's own OAM (00:0f:3e) has another layout */
++	if (memcmp(p, ctx->cfg.ctc_oui, 3) != 0 && memcmp(p, "\x11\x11\x11", 3) != 0)
++		return;
+ 	opcode = p[3];
+ 
+ 	switch (opcode) {
+diff --git a/package/zte/zte-pon-tools/src/uci_cfg.c b/package/zte/zte-pon-tools/src/uci_cfg.c
+index 7000580a60..9a5f217661 100644
+--- a/package/zte/zte-pon-tools/src/uci_cfg.c
++++ b/package/zte/zte-pon-tools/src/uci_cfg.c
+@@ -2532,6 +2532,27 @@ static void derive_model_short_id(const char *model, char *out, size_t out_sz)
+ 		snprintf(out, out_sz, "%.*s", (int)(out_sz - 1), model);
+ }
+ 
++/* The 4 characters the stock firmware reports as short model over EPON */
++static void derive_epon_short_model(const char *id, char *out, size_t out_sz)
++{
++	static const struct {
++		const char *id, *model;
++	} t[] = {
++		{ "G100-01", "G100" }, { "G100P-M7", "10M7" },
++		{ "G100P-17N3", "17N3" }, { "G100P-17N6", "17N6" },
++		{ "G100S-17N3", "S7N3" }, { "G100S-17N6", "S7N6" },
++	};
++	size_t i;
++
++	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
++		if (!strcmp(id, t[i].id)) {
++			snprintf(out, out_sz, "%s", t[i].model);
++			return;
++		}
++	}
++	snprintf(out, out_sz, "%.4s", strlen(id) > 4U ? id + 1 : id);
++}
++
+ static bool detect_pon_netdev(char *out, size_t out_sz)
+ {
+ #ifdef __linux__
+@@ -2883,6 +2904,15 @@ int zte_load_uci_cfg(const char *pon_cfg_path, const char *legacy_zte_cfg_path,
+ 		if (!out->equipment_id[0])
+ 			derive_model_short_id(fac ? fac->model : NULL,
+ 					      out->equipment_id, sizeof(out->equipment_id));
++		/* An equipment ID of another ONU keeps its first 4 characters */
++		if (!out->onu_model[0] && fac && fac->model[0]) {
++			char id[sizeof(out->equipment_id)];
++
++			derive_model_short_id(fac->model, id, sizeof(id));
++			if (!strcmp(id, out->equipment_id))
++				derive_epon_short_model(id, out->onu_model,
++							sizeof(out->onu_model));
++		}
+ 		if (sn_parsed) {
+ 			snprintf(out->sn_source, sizeof(out->sn_source), "%s",
+ 				 sn_from_uci ? "uci" : "factory");
+diff --git a/package/zte/zte-pon-tools/src/zte_pond.h b/package/zte/zte-pon-tools/src/zte_pond.h
+index 9be3128db7..375951af93 100644
+--- a/package/zte/zte-pon-tools/src/zte_pond.h
++++ b/package/zte/zte-pon-tools/src/zte_pond.h
+@@ -485,8 +485,8 @@ struct zte_cfg_file_stat {
+ 
+ /* Daemon runtime context (~110 KB flat BSS/heap, zero dynamic fragmentation) */
+ #define ZTE_OAM_MAX_PORTS       8U
+-#define ZTE_OAM_VLAN_RAW_MAX    127U
+-#define ZTE_OAM_MCAST_CTRL_MAX  124U
++#define ZTE_OAM_VLAN_RAW_MAX    128U
++#define ZTE_OAM_MCAST_CTRL_MAX  125U
+ 
+ struct zte_oam_ctc_port {
+ 	uint8_t eth_port_pause;
+@@ -497,7 +497,7 @@ struct zte_oam_ctc_port {
+ 	uint8_t vlan_raw_len;
+ 	uint16_t mcast_vids[16];
+ 	uint8_t mcast_vid_cnt;
+-	uint8_t mcast_tag_oper[127];
++	uint8_t mcast_tag_oper[128];
+ 	uint8_t mcast_tag_oper_len;
+ 	uint8_t mcast_ctrl_type;
+ 	uint8_t mcast_ctrl_count;
+@@ -675,7 +675,7 @@ struct zte_pond_ctx {
+ 	/* Per-session CTC 3.0 extended attribute state (reset on OAM reset) */
+ 	struct {
+ 		bool initialized;
+-		uint8_t service_sla[127];
++		uint8_t service_sla[128];
+ 		uint8_t service_sla_len;
+ 		uint32_t holdover_state;
+ 		uint32_t holdover_time_ms;
+-- 
+2.53.0.windows.2
+

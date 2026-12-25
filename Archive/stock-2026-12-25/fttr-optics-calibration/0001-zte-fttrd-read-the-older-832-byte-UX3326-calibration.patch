@@ -1,0 +1,118 @@
+From 296d124d953eefce07b998c37b15be75154743f2 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:58:30 +0800
+Subject: [PATCH] zte-fttrd: read the older 832-byte UX3326 calibration file
+
+Units with an early bob_ux3326.bin (832 bytes) were treated as having no
+calibration, so the laser stayed off. Stock rewrites such a file once with
+ux3326_proc: 512 zero bytes go in at 0x2d8 and the CRC is made anew. Do the
+same in memory, only when the CRC of the old file is right. Flash is not
+written.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ package/zte/zte-fttrd/Makefile     |  2 +-
+ package/zte/zte-fttrd/src/ux3326.c | 50 +++++++++++++++++++++++++-----
+ 2 files changed, 43 insertions(+), 9 deletions(-)
+
+diff --git a/package/zte/zte-fttrd/Makefile b/package/zte/zte-fttrd/Makefile
+index 3c487a59d8..fcf4f79e60 100644
+--- a/package/zte/zte-fttrd/Makefile
++++ b/package/zte/zte-fttrd/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=zte-fttrd
+ PKG_VERSION:=1.0.0
+-PKG_RELEASE:=56
++PKG_RELEASE:=57
+ PKG_FILE_DEPENDS:=$(CURDIR)/src $(CURDIR)/files
+ PKG_LICENSE:=GPL-2.0-only
+ 
+diff --git a/package/zte/zte-fttrd/src/ux3326.c b/package/zte/zte-fttrd/src/ux3326.c
+index 87baea9e8f..b1d4d4e038 100644
+--- a/package/zte/zte-fttrd/src/ux3326.c
++++ b/package/zte/zte-fttrd/src/ux3326.c
+@@ -371,6 +371,8 @@ static int ux3326_i2c_write_reg(int fd, uint8_t reg, uint8_t val)
+  * restart does not mount them again. Private to root: a cache in /tmp could be
+  * planted by any local user before zte-fttrd starts, and only CRC is checked.
+  */
++#define UX3326_OLD_CAL_SIZE	832U
++#define UX3326_OLD_CAL_SPLIT	0x2d8U	/* the same up to here */
+ #ifndef UX3326_CAL_DIR
+ #define UX3326_CAL_DIR		"/var/run/zte-fttrd"
+ #endif
+@@ -515,6 +517,37 @@ static int ux3326_open_cal(const char *path, bool own_cache)
+ 	return fd;
+ }
+ 
++static void ux3326_put_crc(uint8_t *p, uint32_t crc)
++{
++	for (int i = 0; i < 4; i++)
++		p[i] = (uint8_t)(crc >> (8 * i));
++}
++
++static uint32_t ux3326_get_crc(const uint8_t *p)
++{
++	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
++	       ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++
++/*
++ * The older bob_ux3326.bin has no room for the two spare tables. Stock
++ * ux3326_proc rewrites the file: 512 zero bytes go in at 0x2d8 and the CRC is
++ * made anew. Here only the copy in memory is changed, and only if the CRC of
++ * the old file is right (the stock tool does not look).
++ */
++static bool ux3326_convert_old_cal(uint8_t *buf)
++{
++	if (ux3326_crc32_le(buf, UX3326_OLD_CAL_SIZE - 4U) !=
++	    ux3326_get_crc(&buf[UX3326_OLD_CAL_SIZE - 4U]))
++		return false;
++	memmove(&buf[UX3326_OLD_CAL_SPLIT + UX3326_CAL_SIZE - UX3326_OLD_CAL_SIZE],
++		&buf[UX3326_OLD_CAL_SPLIT], UX3326_OLD_CAL_SIZE - UX3326_OLD_CAL_SPLIT);
++	memset(&buf[UX3326_OLD_CAL_SPLIT], 0, UX3326_CAL_SIZE - UX3326_OLD_CAL_SIZE);
++	ux3326_put_crc(&buf[UX3326_CAL_SIZE - 4U],
++		       ux3326_crc32_le(buf, UX3326_CAL_SIZE - 4U));
++	return true;
++}
++
+ static bool ux3326_try_read_blob(const char *path, struct ux3326_ctx *b, bool cache_tmp,
+ 				 const struct ux3326_cal_desc *d)
+ {
+@@ -524,13 +557,17 @@ static bool ux3326_try_read_blob(const char *path, struct ux3326_ctx *b, bool ca
+ 		return false;
+ 	ssize_t n = read(fd, b->cal_buf, d->size);
+ 	close(fd);
+-	if (n != (ssize_t)d->size)
++	if (n == (ssize_t)UX3326_OLD_CAL_SIZE && d == &ux3326_cal) {
++		if (!ux3326_convert_old_cal(b->cal_buf))
++			return false;
++		fprintf(stderr, "zte-fttrd: %s is the older %u-byte file, converted in memory\n",
++			path, UX3326_OLD_CAL_SIZE);
++	} else if (n != (ssize_t)d->size) {
+ 		return false;
++	}
+ 
+-	const uint8_t *c = &b->cal_buf[d->size - 4U];
+ 	uint32_t calc = ux3326_crc32_le(b->cal_buf, d->size - 4U);
+-	uint32_t stored = (uint32_t)c[0] | ((uint32_t)c[1] << 8) |
+-			  ((uint32_t)c[2] << 16) | ((uint32_t)c[3] << 24);
++	uint32_t stored = ux3326_get_crc(&b->cal_buf[d->size - 4U]);
+ 	if (calc != stored)
+ 		return false;
+ 
+@@ -613,10 +650,7 @@ static bool ux3326_try_read_ini(const char *path, struct ux3326_ctx *b,
+ 	b->cal_buf[0x539] = 0; /* no bias/modulation LUT values in ini */
+ 
+ 	crc = ux3326_crc32_le(b->cal_buf, 0x53c);
+-	b->cal_buf[0x53c] = (uint8_t)(crc & 0xffU);
+-	b->cal_buf[0x53d] = (uint8_t)((crc >> 8) & 0xffU);
+-	b->cal_buf[0x53e] = (uint8_t)((crc >> 16) & 0xffU);
+-	b->cal_buf[0x53f] = (uint8_t)((crc >> 24) & 0xffU);
++	ux3326_put_crc(&b->cal_buf[0x53c], crc);
+ 	b->cal_crc32 = crc;
+ 	b->cal_loaded = true;
+ 	if (cache_tmp)
+-- 
+2.53.0.windows.2
+

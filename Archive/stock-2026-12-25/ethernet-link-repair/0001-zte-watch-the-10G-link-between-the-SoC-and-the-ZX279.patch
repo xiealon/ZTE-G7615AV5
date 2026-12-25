@@ -1,0 +1,1732 @@
+From 81e120600eedcd563c8ebbf5784ba6cc85722f68 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:55:45 +0800
+Subject: [PATCH 1/2] zte: watch the 10G link between the SoC and the ZX279201
+
+XMAC0 reaches the ZX279201 over a 10GBASE-R link that phylink sees as a
+fixed link. When it dropped, or did not come up at boot, nothing noticed
+and lan1, the FTTR port and the uplink stayed dead until a reboot.
+
+Read the link state of both ends every two seconds, as the stock
+xmac_check_innerport_linkstatus() does. After two reads in a row with
+one end down set up both ends again, at most five times a minute. The
+first repair of an outage and the recovery are logged. When the SoC bit
+has never been set and the ZX279201 sees the link, stop after five.
+
+The watch does nothing while the datapath is opened, closed, suspended
+or reconfigured, and for five seconds after the laser or the PON SerDes
+of the ZX279201 was switched.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../zte/patches-7.3/433-mfd-zx279201.patch    | 277 +++++++++++++++++-
+ ...435-net-zx279133-usb-wan-npu-offload.patch |   6 +-
+ ...1-net-zx279133-tx-completion-reclaim.patch |   2 +-
+ ...723-net-zx279132-g7615-wired-bringup.patch |  14 +-
+ .../726-net-zx279133-zx201-hw-csum.patch      |   6 +-
+ ...et-zx279133-rtl8221b-serdes-sopc-fix.patch |  22 +-
+ ...t-zx279132-g7615-coldboot-ppu-prolog.patch |   4 +-
+ ...-zx279133-expose-zx201-uni57-as-lan1.patch |  14 +-
+ ...net-zx279133-sgmii-post-switch-rearm.patch |  18 +-
+ ...net-zx279133-rtl8221b-xmac0-link-fix.patch |  32 +-
+ ...9133-v3-zfp-debrand-phy-pon-tnl-mesh.patch | 100 +++----
+ ...739-net-zx279133-fttr-uni56-datapath.patch |  26 +-
+ ...et-zx279133-native-multicast-offload.patch |   4 +-
+ ...1-net-zx279132-g7615-wan-lan-up-port.patch |  36 +--
+ ...t-zx279133-routed-multicast-ttl-smac.patch |   2 +-
+ .../763-net-zx279133-zfp-6in4.patch           |   2 +-
+ 16 files changed, 419 insertions(+), 146 deletions(-)
+
+diff --git a/target/linux/zte/patches-7.3/433-mfd-zx279201.patch b/target/linux/zte/patches-7.3/433-mfd-zx279201.patch
+index 430f1495be..0be692a7bb 100644
+--- a/target/linux/zte/patches-7.3/433-mfd-zx279201.patch
++++ b/target/linux/zte/patches-7.3/433-mfd-zx279201.patch
+@@ -96,7 +96,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +obj-$(CONFIG_MFD_ZX279201)		+= zx279201.o
+ --- /dev/null
+ +++ b/drivers/mfd/zx279201.c
+-@@ -0,0 +1,1467 @@
++@@ -0,0 +1,1529 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+ +/* Copyright (C) 2026 Enceka <enceka@yeah.net> */
+ +#include <linux/bitfield.h>
+@@ -108,6 +108,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +#include <linux/gpio/driver.h>
+ +#include <linux/limits.h>
+ +#include <linux/mdio.h>
+++#include <linux/mfd/zx279201.h>
+ +#include <linux/miscdevice.h>
+ +#include <linux/module.h>
+ +#include <linux/mutex.h>
+@@ -138,6 +139,9 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +#define ZX201_PCS_TYPE_2500X	0x0e
+ +#define ZX201_MII_AN_CTRL	0x20004
+ +#define ZX201_MII_AN_INIT_MASK	(BIT(8) | BIT(3))
+++#define ZX201_INNERPORT_STATUS	0x0b0021
+++#define ZX201_INNERPORT_XMAC0_LINK BIT(0)
+++#define ZX201_INNERPORT_XMAC3_LINK BIT(1)
+ +
+ +#define ZX201_MAC_TX_CTRL	0x000
+ +#define ZX201_MAC_RX_CTRL	0x004
+@@ -229,6 +233,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +static unsigned long zx201_laser_lease_deadline;
+ +static bool zx201_laser_forced_off;
+ +static unsigned int zx201_laser_lease_expiries;
+++static unsigned long zx201_laser_switched;	/* jiffies, laser or PON SerDes */
+ +static void zx201_laser_lease_expire(struct work_struct *work);
+ +static DECLARE_DELAYED_WORK(zx201_laser_lease_work, zx201_laser_lease_expire);
+ +static bool zx201_miniolt_dt_present;
+@@ -337,6 +342,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +	zx201_laser_forget_locked();
+ +	if (!map)
+ +		return;
+++	WRITE_ONCE(zx201_laser_switched, jiffies);
+ +	regmap_set_bits(map, ZX201_MINIOLT_TX_DIS_REG, ZX201_MINIOLT_TX_DIS_BIT);
+ +	if (zx201_pon_serdes_enabled)
+ +		regmap_set_bits(map, ZX201_GPON_DTX_TX_CFG,
+@@ -472,6 +478,9 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +						 wval & ZX201_MINIOLT_TX_DIS_BIT);
+ +		else
+ +			ret = regmap_write(zx201_miniolt_map, reg, wval);
+++		if (reg == ZX201_MINIOLT_TX_DIS_REG ||
+++		    reg == ZX201_GPON_DTX_TX_CFG)
+++			WRITE_ONCE(zx201_laser_switched, jiffies);
+ +		if (!ret && reg == ZX201_MINIOLT_TX_DIS_REG &&
+ +		    (wval & ZX201_MINIOLT_TX_DIS_BIT)) {
+ +			zx201_laser_forget_locked();
+@@ -882,6 +891,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +					  ZX201_UX3326_RST_N_BIT);
+ +	}
+ +	zx201_pon_serdes_enabled = false;
+++	WRITE_ONCE(zx201_laser_switched, jiffies);
+ +	regmap_clear_bits(map, ZX201_PON_CTRL, ZX201_PON_ENABLE);
+ +}
+ +
+@@ -892,6 +902,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +
+ +	if (zx201_pon_serdes_enabled)
+ +		return 0;
+++	WRITE_ONCE(zx201_laser_switched, jiffies);
+ +	/* Like the stock zx_pon_clk_init_201(): the chip type decides, 0x201d
+ +	 * samples a 1.244G upstream at 2.488G, a chip that reads 0xffff does not.
+ +	 * The probe has verified the read path for such an ID.
+@@ -1366,6 +1377,56 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +		dev_info(dev, "board GPIO init: 0x38 %08x -> %08x\n", before, after);
+ +}
+ +
+++/* After the laser or the PON SerDes was switched, as zte-fttrd does it for a
+++ * restart of the laser, leave the inner link alone for this long.
+++ */
+++#define ZX201_LASER_SETTLE_MS	5000
+++
+++/* Serializes zx279201_inner_link() with unbind. */
+++static DEFINE_MUTEX(zx201_inner_lock);
+++static struct regmap *zx201_inner_map;
+++
+++int zx279201_inner_link(bool rearm)
+++{
+++	unsigned int val = 0;
+++	int ret;
+++
+++	mutex_lock(&zx201_inner_lock);
+++	if (!zx201_inner_map) {
+++		ret = -ENODEV;
+++	} else if (time_before(jiffies, READ_ONCE(zx201_laser_switched) +
+++			       msecs_to_jiffies(ZX201_LASER_SETTLE_MS))) {
+++		ret = -EBUSY;
+++	} else if (rearm) {
+++		regmap_clear_bits(zx201_inner_map,
+++				  ZX201_INNERPORT_MAC + ZX201_MAC_TX_CTRL,
+++				  ZX201_MAC_ENABLE);
+++		regmap_clear_bits(zx201_inner_map,
+++				  ZX201_INNERPORT_MAC + ZX201_MAC_RX_CTRL,
+++				  ZX201_MAC_ENABLE);
+++		ret = zx201_configure_cpu_port(zx201_inner_map);
+++	} else {
+++		ret = regmap_read(zx201_inner_map, ZX201_INNERPORT_STATUS, &val);
+++		if (!ret)
+++			ret = !!(val & ZX201_INNERPORT_XMAC0_LINK);
+++	}
+++	mutex_unlock(&zx201_inner_lock);
+++	return ret;
+++}
+++EXPORT_SYMBOL_GPL(zx279201_inner_link);
+++
+++static void zx201_inner_set(void *map)
+++{
+++	mutex_lock(&zx201_inner_lock);
+++	zx201_inner_map = map;
+++	mutex_unlock(&zx201_inner_lock);
+++}
+++
+++static void zx201_inner_clear(void *unused)
+++{
+++	zx201_inner_set(NULL);
+++}
+++
+ +static int zx201_gpio_register(struct device *dev, struct regmap *map)
+ +{
+ +	struct zx201_gpio *zg;
+@@ -1525,7 +1586,8 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +			dev_warn(&spi->dev, "failed to expose mini-OLT SPI ioctl ABI: %d\n", ret);
+ +	}
+ +
+-+	return 0;
+++	zx201_inner_set(regmap);
+++	return devm_add_action_or_reset(&spi->dev, zx201_inner_clear, NULL);
+ +}
+ +
+ +static const struct of_device_id zx201_of_match[] = {
+@@ -1564,3 +1626,214 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
+ +MODULE_DESCRIPTION("ZTE ZX279201 companion management interface");
+ +MODULE_AUTHOR("Enceka <enceka@yeah.net>");
+ +MODULE_LICENSE("GPL");
++--- /dev/null
+++++ b/include/linux/mfd/zx279201.h
++@@ -0,0 +1,15 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++#ifndef _LINUX_MFD_ZX279201_H
+++#define _LINUX_MFD_ZX279201_H
+++
+++#include <linux/types.h>
+++
+++/*
+++ * The ZX279201 end of the 10GBASE-R link to the SoC: 1 when it is up, 0 when it
+++ * is down, or a negative error. With @rearm set up this end again instead.
+++ * -EBUSY: the laser or the PON SerDes has just been switched. The Ethernet
+++ * driver uses symbol_get(), boards without a ZX279201 do not have the module.
+++ */
+++int zx279201_inner_link(bool rearm);
+++
+++#endif
++--- a/drivers/net/ethernet/zte/zx279133-mac.c
+++++ b/drivers/net/ethernet/zte/zx279133-mac.c
++@@ -4,6 +4,7 @@
++ #include <linux/delay.h>
++ #include <linux/io.h>
++ #include <linux/mdio.h>
+++#include <linux/mfd/zx279201.h>
++ #include <linux/mii.h>
++ #include <linux/pcs/pcs-xpcs.h>
++ #include <linux/phy.h>
++@@ -893,6 +894,121 @@
++ 	writel(val & ~(BIT(0) | BIT(1)), smac + 0x0000);
++ }
++ 
+++/*
+++ * XMAC0 reaches the ZX279201 over 10GBASE-R. That is a fixed link for phylink,
+++ * so nothing notices when it drops or does not come up at all. Like the stock
+++ * xmac_check_innerport_linkstatus() read the link state of both ends every two
+++ * seconds, and set up both again while one of them is down.
+++ */
+++#define ZX279133_INNER_LINK_BAD		2	/* bad reads before a repair */
+++#define ZX279133_INNER_LINK_TRIES	5	/* repairs per minute */
+++
+++static int zx279133_inner_link_peer(bool rearm)
+++{
+++	int (*peer)(bool rearm) = symbol_get(zx279201_inner_link);
+++	int ret;
+++
+++	if (!peer)
+++		return -ENODEV;
+++	ret = peer(rearm);
+++	symbol_put(zx279201_inner_link);
+++	return ret;
+++}
+++
+++static int zx279133_inner_link_repair(struct zx279133_eth *eth)
+++{
+++	int peer_ret, ret = 0;
+++
+++	peer_ret = zx279133_inner_link_peer(true);
+++	/* The laser was switched in between: leave both ends as they are. */
+++	if (peer_ret == -EBUSY)
+++		return peer_ret;
+++
+++	mutex_lock(&eth->xmac_lock);
+++	/* A failed attempt can leave the SerDes off. */
+++	if (!eth->serdes_powered) {
+++		ret = phy_power_on(eth->serdes);
+++		eth->serdes_powered = !ret;
+++	}
+++	if (!ret)
+++		ret = zx279133_xmac_baser_init(eth, PHY_INTERFACE_MODE_10GBASER);
+++	if (!ret)
+++		zx279133_xmac_set_pause(eth, false, false);
+++	mutex_unlock(&eth->xmac_lock);
+++
+++	return peer_ret ? peer_ret : ret;
+++}
+++
+++void zx279133_inner_link_work(struct work_struct *work)
+++{
+++	struct zx279133_eth *eth =
+++		container_of(to_delayed_work(work), struct zx279133_eth,
+++			     inner_link_work);
+++	int soc, peer, ret;
+++
+++	/* Held by whoever opens, closes or reconfigures the datapath. */
+++	if (!mutex_trylock(&eth->datapath_lock)) {
+++		eth->inner_link_bad = 0;
+++		goto out;
+++	}
+++	if (!(eth->datapath_users & ZX279133_DATAPATH_USER_WAN) ||
+++	    !eth->hardware_prepared || !READ_ONCE(eth->primary_link_up) ||
+++	    eth->serdes_interface != PHY_INTERFACE_MODE_10GBASER) {
+++		eth->inner_link_bad = 0;
+++		goto out_unlock;
+++	}
+++	peer = zx279133_inner_link_peer(false);
+++	if (peer < 0) {
+++		eth->inner_link_bad = 0;
+++		goto out_unlock;
+++	}
+++
+++	/* NPPT_GLB_LINK_STATUS */
+++	soc = !!(readl(eth->base + 0x84) & BIT(eth->primary_xmac_index));
+++	if (soc)
+++		eth->inner_link_soc_seen = true;
+++	if (soc && peer) {
+++		if (eth->inner_link_repairs)
+++			dev_info(eth->dev,
+++				 "10G link to the ZX279201 is up again after %u repairs\n",
+++				 eth->inner_link_repairs);
+++		eth->inner_link_bad = 0;
+++		eth->inner_link_repairs = 0;
+++		goto out_unlock;
+++	}
+++	/*
+++	 * Do not break the link for good over a SoC bit that has never been
+++	 * set while the ZX279201 sees the link up.
+++	 */
+++	if (peer && !eth->inner_link_soc_seen &&
+++	    eth->inner_link_repairs >= ZX279133_INNER_LINK_TRIES)
+++		goto out_unlock;
+++	if (++eth->inner_link_bad < ZX279133_INNER_LINK_BAD)
+++		goto out_unlock;
+++
+++	if (!eth->inner_link_tries ||
+++	    time_after(jiffies, eth->inner_link_window + 60 * HZ)) {
+++		eth->inner_link_window = jiffies;
+++		eth->inner_link_tries = 0;
+++	}
+++	if (eth->inner_link_tries >= ZX279133_INNER_LINK_TRIES)
+++		goto out_unlock;
+++
+++	ret = zx279133_inner_link_repair(eth);
+++	eth->inner_link_bad = 0;
+++	if (ret == -EBUSY)
+++		goto out_unlock;
+++	eth->inner_link_tries++;
+++	if (!eth->inner_link_repairs++)
+++		dev_warn(eth->dev,
+++			 "10G link to the ZX279201 is down (SoC %s, ZX279201 %s), set up again: %d\n",
+++			 soc ? "up" : "down", peer ? "up" : "down", ret);
+++
+++out_unlock:
+++	mutex_unlock(&eth->datapath_lock);
+++out:
+++	schedule_delayed_work(&eth->inner_link_work, 2 * HZ);
+++}
++ 
++ static void zx279133_mac_disable_tx_lpi(struct phylink_config *config)
++ {
++--- a/drivers/net/ethernet/zte/zx279133-main.c
+++++ b/drivers/net/ethernet/zte/zx279133-main.c
++@@ -1635,6 +1635,7 @@
++ 	zx279133_netdev_stats_init(&eth->stats);
++ 	spin_lock_init(&eth->xmac_stats_lock);
++ 	INIT_DELAYED_WORK(&eth->xmac_stats_work, zx279133_xmac_stats_work);
+++	INIT_DELAYED_WORK(&eth->inner_link_work, zx279133_inner_link_work);
++ 	atomic64_set(&eth->rx_irq_count, 0);
++ 	atomic64_set(&eth->idm_local_irq_count, 0);
++ 	atomic64_set(&eth->rx_refill_retry_work_runs, 0);
++--- a/drivers/net/ethernet/zte/zx279133-netdev.c
+++++ b/drivers/net/ethernet/zte/zx279133-netdev.c
++@@ -318,6 +318,8 @@
++ 	}
++ 
++ 	phylink_start(eth->phylink);
+++	if (eth->zx201_tagging)
+++		schedule_delayed_work(&eth->inner_link_work, 2 * HZ);
++ 	if (!READ_ONCE(eth->rx_running))
++ 		zx279133_shared_rx_start(eth);
++ 	eth->datapath_users |= ZX279133_DATAPATH_USER_WAN;
++@@ -357,6 +359,7 @@
++  */
++ void zx279133_shutdown(struct zx279133_eth *eth)
++ {
+++	cancel_delayed_work_sync(&eth->inner_link_work);
++ 	mutex_lock(&eth->datapath_lock);
++ 	if (eth->hardware_prepared) {
++ 		mutex_lock(&eth->xmac_lock);
++@@ -385,6 +388,7 @@
++ 	bool last_user;
++ 	bool tx_quiesced;
++ 
+++	cancel_delayed_work_sync(&eth->inner_link_work);
++ 	mutex_lock(&eth->datapath_lock);
++ 	phylink_stop(eth->phylink);
++ 	phylink_disconnect_phy(eth->phylink);
++--- a/drivers/net/ethernet/zte/zx279133.h
+++++ b/drivers/net/ethernet/zte/zx279133.h
++@@ -1143,6 +1143,13 @@
++ 	spinlock_t irq_lock;
++ 	/* Serializes shared XMAC reset and SOPC state with the LAN child. */
++ 	struct mutex xmac_lock;
+++	/* Watch on the 10G link between XMAC0 and the ZX279201 */
+++	struct delayed_work inner_link_work;
+++	unsigned long inner_link_window;
+++	unsigned int inner_link_bad;	/* reads in a row that found it down */
+++	unsigned int inner_link_tries;	/* repairs in inner_link_window */
+++	unsigned int inner_link_repairs; /* repairs since it was last up */
+++	bool inner_link_soc_seen;	/* the SoC end has been up */
++ 	/* Serializes ownership of the shared NPPT/IDM datapath. */
++ 	struct mutex datapath_lock;
++ 	/* Serializes multi-register NP indirect table accesses. */
++@@ -1632,6 +1639,7 @@
++ }
++ 
++ void zx279133_xmac_set_enabled(struct zx279133_eth *eth, bool enabled);
+++void zx279133_inner_link_work(struct work_struct *work);
++ int zx279133_xpcs_set_bypass(struct zx279133_eth *eth, bool enabled);
++ extern const struct phylink_mac_ops zx279133_phylink_ops;
++ 
+diff --git a/target/linux/zte/patches-7.3/435-net-zx279133-usb-wan-npu-offload.patch b/target/linux/zte/patches-7.3/435-net-zx279133-usb-wan-npu-offload.patch
+index 7c4e5ce874..56ae623455 100644
+--- a/target/linux/zte/patches-7.3/435-net-zx279133-usb-wan-npu-offload.patch
++++ b/target/linux/zte/patches-7.3/435-net-zx279133-usb-wan-npu-offload.patch
+@@ -1033,7 +1033,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
+  	struct net_device *pon_ndev;
+  	struct zx279133_netdev_stats pon_stats;
+  	struct zx279133_netdev_stats stats;
+-@@ -1216,6 +1218,7 @@
++@@ -1223,6 +1225,7 @@
+  	bool se_hash_prepared;
+  	bool se_age_done;
+  	bool ppu_mcode_prepared;
+@@ -1041,7 +1041,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
+  	u32 ppu_firmware_crc32;
+  	bool vid_key_active;
+  	bool ppu_version_valid;
+-@@ -1584,6 +1587,7 @@
++@@ -1591,6 +1594,7 @@
+  void zx279133_flow_offload_flush(struct zx279133_eth *eth);
+  int zx279133_flow_offload_reset(struct zx279133_eth *eth);
+  bool zx279133_flow_offload_active(struct zx279133_eth *eth);
+@@ -2400,7 +2400,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
+  		return true;
+  	for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++) {
+  		if (READ_ONCE(eth->phys_ports[i].ndev) == base)
+-@@ -2191,6 +2196,10 @@
++@@ -2192,6 +2197,10 @@
+  		return dev_err_probe(dev, ret,
+  				     "failed to register companion mini-OLT netdev\n");
+  
+diff --git a/target/linux/zte/patches-7.3/721-net-zx279133-tx-completion-reclaim.patch b/target/linux/zte/patches-7.3/721-net-zx279133-tx-completion-reclaim.patch
+index ee07f433f8..9636ce29ca 100644
+--- a/target/linux/zte/patches-7.3/721-net-zx279133-tx-completion-reclaim.patch
++++ b/target/linux/zte/patches-7.3/721-net-zx279133-tx-completion-reclaim.patch
+@@ -1,6 +1,6 @@
+ --- a/drivers/net/ethernet/zte/zx279133-netdev.c
+ +++ b/drivers/net/ethernet/zte/zx279133-netdev.c
+-@@ -460,7 +460,17 @@
++@@ -464,7 +464,17 @@
+  	bool sw_csum = false;
+  
+  	spin_lock_bh(&eth->tx_lock);
+diff --git a/target/linux/zte/patches-7.3/723-net-zx279132-g7615-wired-bringup.patch b/target/linux/zte/patches-7.3/723-net-zx279132-g7615-wired-bringup.patch
+index c90b4a7d0b..36301e96a0 100644
+--- a/target/linux/zte/patches-7.3/723-net-zx279132-g7615-wired-bringup.patch
++++ b/target/linux/zte/patches-7.3/723-net-zx279132-g7615-wired-bringup.patch
+@@ -465,7 +465,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
+  
+ --- a/drivers/net/ethernet/zte/zx279133-mac.c
+ +++ b/drivers/net/ethernet/zte/zx279133-mac.c
+-@@ -347,12 +347,16 @@
++@@ -348,12 +348,16 @@
+  				      ZX279133_XPCS_AN_INTR_EN |
+  				      ZX279133_XPCS_SGMII_LINK_STS |
+  				      ZX279133_XPCS_PCS_MODE_MASK,
+@@ -482,7 +482,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
+  
+  	value = zx279133_xpcs_read(eth, MDIO_MMD_PCS, ZX279133_XPCS_BYPASS_REG);
+  	if (value < 0)
+-@@ -473,7 +477,7 @@
++@@ -474,7 +478,7 @@
+  	else
+  		writel(value & ~ZX279133_XMAC_HALF_DUPLEX,
+  		       xmac + ZX279133_XMAC_DUPLEX);
+@@ -491,7 +491,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
+  	       xmac + ZX279133_XMAC_RX_CTRL);
+  	writel(0x80000001, xmac + ZX279133_XMAC_FRAME_CFG);
+  	writel(2, xmac + ZX279133_XMAC_MODE_CFG);
+-@@ -551,10 +555,37 @@
++@@ -552,10 +556,37 @@
+  				   control & ~MDIO_CTRL1_LPOWER);
+  }
+  
+@@ -530,7 +530,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
+  			   interface == PHY_INTERFACE_MODE_10GBASER;
+  	u32 gate, value;
+  	int ret;
+-@@ -592,6 +623,9 @@
++@@ -593,6 +624,9 @@
+  
+  	zx279133_xmac_program(eth,
+  		interface == PHY_INTERFACE_MODE_10GBASER ? 0 : 6, DUPLEX_FULL);
+@@ -540,7 +540,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
+  	gate = readl(eth->base + 0x00b8);
+  	if (gate & BIT(4))
+  		writel(gate & ~BIT(4), eth->base + 0x00b8);
+-@@ -635,6 +669,9 @@
++@@ -636,6 +670,9 @@
+  
+  	zx279133_xmac_program(eth, speed_code, duplex);
+  
+@@ -552,7 +552,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
+  		writel(gate & ~BIT(4), eth->base + 0x00b8);
+ --- a/drivers/net/ethernet/zte/zx279133-main.c
+ +++ b/drivers/net/ethernet/zte/zx279133-main.c
+-@@ -1998,8 +1998,8 @@
++@@ -1999,8 +1999,8 @@
+  	ndev->netdev_ops = &zx279133_netdev_ops;
+  	ndev->ethtool_ops = &zx279133_ethtool_ops;
+  	ndev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
+@@ -565,7 +565,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
+  		ndev->vlan_features |= NETIF_F_HW_CSUM;
+ --- a/drivers/net/ethernet/zte/zx279133-netdev.c
+ +++ b/drivers/net/ethernet/zte/zx279133-netdev.c
+-@@ -490,8 +490,8 @@
++@@ -494,8 +494,8 @@
+  			(ndev == eth->ndev ||
+  			 ndev == rcu_access_pointer(eth->miniolt_ndev));
+  
+diff --git a/target/linux/zte/patches-7.3/726-net-zx279133-zx201-hw-csum.patch b/target/linux/zte/patches-7.3/726-net-zx279133-zx201-hw-csum.patch
+index adfa8587a2..4afa67c68c 100644
+--- a/target/linux/zte/patches-7.3/726-net-zx279133-zx201-hw-csum.patch
++++ b/target/linux/zte/patches-7.3/726-net-zx279133-zx201-hw-csum.patch
+@@ -1,6 +1,6 @@
+ --- a/drivers/net/ethernet/zte/zx279133.h
+ +++ b/drivers/net/ethernet/zte/zx279133.h
+-@@ -1550,6 +1550,7 @@
++@@ -1557,6 +1557,7 @@
+  int zx279133_direct_port_bringup(struct zx279133_eth *eth, u32 hw_port);
+  int zx279133_sg351_ports_bringup(struct zx279133_eth *eth);
+  int zx279133_spa_pkt_type_runtime(struct zx279133_eth *eth);
+@@ -10,7 +10,7 @@
+  			   int speed, int duplex);
+ --- a/drivers/net/ethernet/zte/zx279133-netdev.c
+ +++ b/drivers/net/ethernet/zte/zx279133-netdev.c
+-@@ -485,39 +485,50 @@
++@@ -489,39 +489,50 @@
+  		goto drop;
+  	if (unlikely(READ_ONCE(eth->l2br_active_count) > 0))
+  		zx279133_nppt_l2br_observe_skb(eth, ndev, skb);
+@@ -152,7 +152,7 @@
+  static void zx279133_spa_prepare(struct zx279133_eth *eth)
+ --- a/drivers/net/ethernet/zte/zx279133-mac.c
+ +++ b/drivers/net/ethernet/zte/zx279133-mac.c
+-@@ -789,6 +789,13 @@
++@@ -790,6 +790,13 @@
+  		}
+  	}
+  
+diff --git a/target/linux/zte/patches-7.3/728-net-zx279133-rtl8221b-serdes-sopc-fix.patch b/target/linux/zte/patches-7.3/728-net-zx279133-rtl8221b-serdes-sopc-fix.patch
+index cb30c67ebf..d585551410 100644
+--- a/target/linux/zte/patches-7.3/728-net-zx279133-rtl8221b-serdes-sopc-fix.patch
++++ b/target/linux/zte/patches-7.3/728-net-zx279133-rtl8221b-serdes-sopc-fix.patch
+@@ -209,7 +209,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  		.read_mmd	= rtl822xb_read_mmd,
+ --- a/drivers/net/ethernet/zte/zx279133-mac.c
+ +++ b/drivers/net/ethernet/zte/zx279133-mac.c
+-@@ -588,26 +588,31 @@
++@@ -589,26 +589,31 @@
+  	bool restart_uni = !eth->is_zx279132 && eth->zx201_tagging &&
+  			   interface == PHY_INTERFACE_MODE_10GBASER;
+  	u32 gate, value;
+@@ -247,7 +247,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  		eth->serdes_powered = true;
+  		usleep_range(2000, 2500);
+  	}
+-@@ -616,31 +621,34 @@
++@@ -617,31 +622,34 @@
+  	else
+  		ret = zx279133_xpcs_2500basex_quirk(eth);
+  	if (ret)
+@@ -294,7 +294,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  }
+  
+  static int zx279133_xmac_sgmii_init(struct zx279133_eth *eth, int speed,
+-@@ -648,33 +656,35 @@
++@@ -649,33 +657,35 @@
+  {
+  	u32 gate, value;
+  	u32 speed_code;
+@@ -338,7 +338,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  	value = readl(eth->base + 0x343f0);
+  	if (duplex == DUPLEX_HALF)
+  		writel(value | zx279133_xmac_sopc_duplex_mask(eth),
+-@@ -682,23 +692,30 @@
++@@ -683,23 +693,30 @@
+  	else
+  		writel(value & ~zx279133_xmac_sopc_duplex_mask(eth),
+  		       eth->base + 0x343f0);
+@@ -377,7 +377,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  }
+  
+  static int zx279133_mac_finish(struct phylink_config *config,
+-@@ -840,33 +857,33 @@
++@@ -841,33 +858,33 @@
+  	writel(val & ~BIT(18), runt_reg);
+  
+  	/* Disable SOPC auto gate (0x00b8 BIT(4) = 0) */
+@@ -438,7 +438,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  }
+  
+  void zx279133_smac_link_up(struct zx279133_eth *eth, unsigned int smac_idx,
+-@@ -874,13 +891,12 @@
++@@ -875,13 +892,12 @@
+  {
+  	void __iomem *smac = eth->base + ZX279133_SMAC_BASE(smac_idx);
+  	u32 conf = 0x00fa2203; /* Includes RX_EN (BIT 0) | TX_EN (BIT 1) */
+@@ -454,7 +454,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  
+  	/*
+  	 * Vendor nppt_smac_config_speed_duplex(0xd330):
+-@@ -923,8 +939,7 @@
++@@ -924,8 +940,7 @@
+  	writel(1, eth->base + ZX279133_SMAC_SOPC_SEND_ENABLE(smac_idx));
+  
+  	/* Re-enable SOPC auto gate */
+@@ -487,7 +487,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  #define ZX279133_XMAC1_SOPC_DUPLEX_MASK	BIT(5)
+ --- a/drivers/net/ethernet/zte/zx279133-netdev.c
+ +++ b/drivers/net/ethernet/zte/zx279133-netdev.c
+-@@ -1521,16 +1521,17 @@
++@@ -1525,16 +1525,17 @@
+  	ZX279133_STAT_RX_DROPPED,
+  	ZX279133_STAT_TX_DROPPED,
+  	ZX279133_STAT_RX_LENGTH,
+@@ -509,7 +509,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  	ZX279133_STAT_IDM_TX_DONE,
+  	ZX279133_STAT_TX_PENDING,
+  	ZX279133_STAT_TX_DOORBELL_WRITES,
+-@@ -1596,16 +1597,17 @@
++@@ -1600,16 +1601,17 @@
+  	"rx_dropped",
+  	"tx_dropped",
+  	"rx_length_errors",
+@@ -531,7 +531,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  	"idm_tx_done",
+  	"tx_pending",
+  	"tx_doorbell_writes",
+-@@ -1720,7 +1722,11 @@
++@@ -1724,7 +1726,11 @@
+  	{
+  		u32 xmac_base = eth->primary_xmac_index == 0 ?
+  				ZX279133_XMAC0_BASE : ZX279133_XMAC1_BASE;
+@@ -544,7 +544,7 @@ no dedicated PHY reset GPIO, Issue #105):
+  		data[ZX279133_STAT_XMAC_TX_FRAMES] =
+  			zx279133_hw_stat(eth, xmac_base +
+  					 ZX279133_XMAC_STAT_TX_FRAMES);
+-@@ -1728,22 +1734,24 @@
++@@ -1732,22 +1738,24 @@
+  			zx279133_hw_stat(eth, xmac_base +
+  					 ZX279133_XMAC_STAT_TX_GOOD);
+  		data[ZX279133_STAT_SOPC_READY] =
+diff --git a/target/linux/zte/patches-7.3/729-net-zx279132-g7615-coldboot-ppu-prolog.patch b/target/linux/zte/patches-7.3/729-net-zx279132-g7615-coldboot-ppu-prolog.patch
+index c4a59ca06a..e31029b11b 100644
+--- a/target/linux/zte/patches-7.3/729-net-zx279132-g7615-coldboot-ppu-prolog.patch
++++ b/target/linux/zte/patches-7.3/729-net-zx279132-g7615-coldboot-ppu-prolog.patch
+@@ -24,7 +24,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
+ ---
+ --- a/drivers/net/ethernet/zte/zx279133.h
+ +++ b/drivers/net/ethernet/zte/zx279133.h
+-@@ -1232,6 +1232,7 @@
++@@ -1239,6 +1239,7 @@
+  	bool se_hash_prepared;
+  	bool se_age_done;
+  	bool ppu_mcode_prepared;
+@@ -34,7 +34,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
+  	bool vid_key_active;
+ --- a/drivers/net/ethernet/zte/zx279133-main.c
+ +++ b/drivers/net/ethernet/zte/zx279133-main.c
+-@@ -2012,9 +2012,12 @@
++@@ -2013,9 +2013,12 @@
+  		set_bit(zx279133_pon_hw_port(eth), &eth->multi_wan_ports);
+  	ndev->hw_features |= NETIF_F_HW_VLAN_CTAG_FILTER;
+  	ndev->features |= NETIF_F_HW_VLAN_CTAG_FILTER;
+diff --git a/target/linux/zte/patches-7.3/730-net-zx279133-expose-zx201-uni57-as-lan1.patch b/target/linux/zte/patches-7.3/730-net-zx279133-expose-zx201-uni57-as-lan1.patch
+index e86f1ad2cc..0bbfb3a996 100644
+--- a/target/linux/zte/patches-7.3/730-net-zx279133-expose-zx201-uni57-as-lan1.patch
++++ b/target/linux/zte/patches-7.3/730-net-zx279133-expose-zx201-uni57-as-lan1.patch
+@@ -16,7 +16,7 @@ routing, and indirect flowtable / WAN vport ownership.
+  	u8 primary_xmac_index;
+  	u8 primary_hw_port;
+  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
+-@@ -1680,6 +1681,7 @@
++@@ -1688,6 +1689,7 @@
+  void zx279133_shutdown(struct zx279133_eth *eth);
+  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
+  int zx279133_miniolt_register(struct zx279133_eth *eth);
+@@ -26,7 +26,7 @@ routing, and indirect flowtable / WAN vport ownership.
+  extern const struct zx279133_lan_service_ops zx279133_lan_service_ops;
+ --- a/drivers/net/ethernet/zte/zx279133-netdev.c
+ +++ b/drivers/net/ethernet/zte/zx279133-netdev.c
+-@@ -488,8 +488,11 @@
++@@ -492,8 +492,11 @@
+  	{
+  		bool is_miniolt_tx = eth->zx201_tagging &&
+  			ndev == rcu_access_pointer(eth->miniolt_ndev);
+@@ -39,7 +39,7 @@ routing, and indirect flowtable / WAN vport ownership.
+  				       ETH_ZLEN + ZX279133_ZX201_TAG_LEN :
+  				       ETH_ZLEN;
+  
+-@@ -501,7 +504,8 @@
++@@ -505,7 +508,8 @@
+  		 * tagged) so skb_put_padto() never appends padding after
+  		 * hw_csum has been selected.
+  		 */
+@@ -49,7 +49,7 @@ routing, and indirect flowtable / WAN vport ownership.
+  			if (skb_cow_head(skb, ZX279133_ZX201_TAG_LEN))
+  				goto drop;
+  			skb_push(skb, ZX279133_ZX201_TAG_LEN);
+-@@ -533,7 +537,8 @@
++@@ -537,7 +541,8 @@
+  	if (eth->multi_port_mode) {
+  		if (ndev == eth->ndev ||
+  		    (eth->zx201_tagging &&
+@@ -59,7 +59,7 @@ routing, and indirect flowtable / WAN vport ownership.
+  			tx_port = eth->primary_hw_port;
+  		} else if (is_pon_tx) {
+  			tx_port = 6;
+-@@ -669,7 +674,8 @@
++@@ -673,7 +678,8 @@
+  		}
+  		if (eth->zx201_tagging &&
+  		    (ndev == eth->ndev ||
+@@ -69,7 +69,7 @@ routing, and indirect flowtable / WAN vport ownership.
+  			desc->metadata[4] = cpu_to_le32(0x08010000U);
+  		else
+  			desc->metadata[4] = cpu_to_le32(0x08000000U |
+-@@ -2295,6 +2301,220 @@
++@@ -2299,6 +2305,220 @@
+  					eth);
+  }
+  
+@@ -316,7 +316,7 @@ routing, and indirect flowtable / WAN vport ownership.
+  			} else if (!eth->multi_port_mode && !has_pon_slave &&
+  				   !(svi_vid > 0 && !vf_bridge) &&
+  				   (!vf_bridge || lan_vid > 0)) {
+-@@ -2194,10 +2198,25 @@
++@@ -2195,10 +2199,25 @@
+  		return dev_err_probe(dev, ret,
+  				     "failed to populate LAN child devices\n");
+  
+diff --git a/target/linux/zte/patches-7.3/733-net-zx279133-sgmii-post-switch-rearm.patch b/target/linux/zte/patches-7.3/733-net-zx279133-sgmii-post-switch-rearm.patch
+index 0e17ac3a7f..055a98c20d 100644
+--- a/target/linux/zte/patches-7.3/733-net-zx279133-sgmii-post-switch-rearm.patch
++++ b/target/linux/zte/patches-7.3/733-net-zx279133-sgmii-post-switch-rearm.patch
+@@ -1,6 +1,6 @@
+ --- a/drivers/net/ethernet/zte/zx279133.h
+ +++ b/drivers/net/ethernet/zte/zx279133.h
+-@@ -1217,6 +1217,7 @@
++@@ -1224,6 +1224,7 @@
+  	bool epon_usch_quiesced;
+  	bool epon_1g_cap_applied;
+  	bool serdes_powered;
+@@ -28,7 +28,7 @@
+  	zx279133_route_set(eth, false);
+ --- a/drivers/net/ethernet/zte/zx279133-mac.c
+ +++ b/drivers/net/ethernet/zte/zx279133-mac.c
+-@@ -250,9 +250,25 @@
++@@ -251,9 +251,25 @@
+  				   ZX279133_XPCS_DUPLEX, ZX279133_XPCS_DUPLEX);
+  	if (ret)
+  		return ret;
+@@ -55,7 +55,7 @@
+  	if (ret)
+  		return ret;
+  
+-@@ -260,7 +276,7 @@
++@@ -261,7 +277,7 @@
+  				val < 0 ||
+  				FIELD_GET(ZX279133_XPCS_PSEQ_MASK, val) !=
+  				ZX279133_XPCS_PSEQ_IDLE,
+@@ -64,7 +64,7 @@
+  				ZX279133_XPCS_VR_XS_PCS_DIG_STS);
+  	if (ret)
+  		return ret;
+-@@ -271,6 +287,15 @@
++@@ -272,6 +288,15 @@
+  				   ZX279133_XPCS_LOW_POWER, 0);
+  	if (ret)
+  		return ret;
+@@ -80,7 +80,7 @@
+  	ret = zx279133_xpcs_modify(eth, MDIO_MMD_VEND2,
+  				   ZX279133_XPCS_VR_MII_AN_CTRL,
+  				  ZX279133_XPCS_PCS_MODE_MASK,
+-@@ -404,6 +429,7 @@
++@@ -405,6 +430,7 @@
+  		eth->serdes_powered = true;
+  		eth->serdes_interface = interface;
+  		eth->host_interface = interface;
+@@ -88,7 +88,7 @@
+  		usleep_range(2000, 2500);
+  		return 0;
+  	}
+-@@ -555,14 +581,37 @@
++@@ -556,14 +582,37 @@
+  				   control & ~MDIO_CTRL1_LPOWER);
+  }
+  
+@@ -128,7 +128,7 @@
+  
+  	if (eth->serdes_powered) {
+  		ret = phy_power_off(eth->serdes);
+-@@ -574,10 +623,16 @@
++@@ -575,10 +624,16 @@
+  	if (ret)
+  		return ret;
+  	eth->serdes_powered = true;
+@@ -147,7 +147,7 @@
+  		eth->primary_xmac_index, mode, xmac_link);
+  	return 0;
+  }
+-@@ -628,7 +683,7 @@
++@@ -629,7 +684,7 @@
+  
+  	zx279133_xmac_program(eth,
+  		interface == PHY_INTERFACE_MODE_10GBASER ? 0 : 6, DUPLEX_FULL);
+@@ -156,7 +156,7 @@
+  	if (ret)
+  		goto out_restore_gate;
+  	value = readl(eth->base + 0x343f0);
+-@@ -682,7 +737,7 @@
++@@ -683,7 +738,7 @@
+  
+  	zx279133_xmac_program(eth, speed_code, duplex);
+  
+diff --git a/target/linux/zte/patches-7.3/734-net-zx279133-rtl8221b-xmac0-link-fix.patch b/target/linux/zte/patches-7.3/734-net-zx279133-rtl8221b-xmac0-link-fix.patch
+index 965b767cb1..b67c0dc7f2 100644
+--- a/target/linux/zte/patches-7.3/734-net-zx279133-rtl8221b-xmac0-link-fix.patch
++++ b/target/linux/zte/patches-7.3/734-net-zx279133-rtl8221b-xmac0-link-fix.patch
+@@ -228,7 +228,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  		.name		= "RTL8221B-VB-CG 2.5Gbps PHY",
+ --- a/drivers/net/ethernet/zte/zx279133-mac.c
+ +++ b/drivers/net/ethernet/zte/zx279133-mac.c
+-@@ -80,6 +80,7 @@
++@@ -81,6 +81,7 @@
+   */
+  #define ZX279133_XPCS_VR_MII_DIG_CTRL1	0x8000
+  #define ZX279133_XPCS_VR_MII_AN_CTRL	0x8001
+@@ -236,7 +236,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  #define ZX279133_XPCS_VR_MII_LINK_TIMER	0x800a
+  #define ZX279133_XPCS_VR_XS_PCS_DIG_CTRL1 0x8000
+  #define ZX279133_XPCS_VR_XS_PCS_XAUI_CTRL 0x8004
+-@@ -325,9 +326,37 @@
++@@ -326,9 +327,37 @@
+  
+  static int zx279133_xpcs_2500basex_quirk(struct zx279133_eth *eth)
+  {
+@@ -274,7 +274,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	if (ret)
+  		return ret;
+  
+-@@ -345,7 +374,7 @@
++@@ -346,7 +375,7 @@
+  		return ret;
+  	ret = zx279133_xpcs_modify(eth, MDIO_MMD_PMAPMD, MII_BMCR,
+  				   ZX279133_XPCS_LOW_POWER,
+@@ -283,7 +283,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	if (ret)
+  		return ret;
+  	usleep_range(859, 959);
+-@@ -354,26 +383,35 @@
++@@ -355,26 +384,35 @@
+  	if (ret)
+  		return ret;
+  
+@@ -329,7 +329,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  }
+  
+  int zx279133_xpcs_set_bypass(struct zx279133_eth *eth, bool enabled)
+-@@ -394,6 +432,85 @@
++@@ -395,6 +433,85 @@
+  
+  	return zx279133_xpcs_write(eth, MDIO_MMD_PCS,
+  				     ZX279133_XPCS_BYPASS_REG, value);
+@@ -415,7 +415,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  }
+  
+  static int zx279133_mac_prepare(struct phylink_config *config,
+-@@ -405,8 +522,13 @@
++@@ -406,8 +523,13 @@
+  	int restore_ret;
+  	int ret;
+  
+@@ -430,7 +430,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	if (interface != PHY_INTERFACE_MODE_10GBASER &&
+  	    interface != PHY_INTERFACE_MODE_2500BASEX &&
+  	    interface != PHY_INTERFACE_MODE_SGMII)
+-@@ -431,6 +553,8 @@
++@@ -432,6 +554,8 @@
+  		eth->host_interface = interface;
+  		eth->serdes_rearm_needed = true;
+  		usleep_range(2000, 2500);
+@@ -439,7 +439,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  		return 0;
+  	}
+  
+-@@ -591,26 +715,31 @@
++@@ -592,26 +716,31 @@
+  	if (!eth->serdes)
+  		return 0;
+  
+@@ -487,7 +487,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	}
+  
+  	if (eth->serdes_powered) {
+-@@ -631,17 +760,33 @@
++@@ -632,17 +761,33 @@
+  	readl_poll_timeout(eth->base + 0x84, xmac_link,
+  			   xmac_link & BIT(eth->primary_xmac_index),
+  			   1000, link_timeout_us);
+@@ -526,7 +526,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	u32 gate, value;
+  	int poll_ret, ret;
+  
+-@@ -652,7 +797,8 @@
++@@ -653,7 +798,8 @@
+  	 */
+  	zx279133_xmac_set_enabled(eth, false);
+  	gate = zx279133_nppt_gate_get(eth, BIT(4));
+@@ -536,7 +536,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  
+  	ret = zx279133_xpcs_init(eth);
+  	if (ret)
+-@@ -664,6 +810,8 @@
++@@ -665,6 +811,8 @@
+  		eth->serdes_powered = false;
+  	}
+  	zx279133_xmac_reset(eth);
+@@ -545,7 +545,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	if (restart_uni) {
+  		ret = phy_power_on(eth->serdes);
+  		if (ret)
+-@@ -689,13 +837,24 @@
++@@ -690,13 +838,24 @@
+  	value = readl(eth->base + 0x343f0);
+  	writel(value & ~zx279133_xmac_sopc_duplex_mask(eth),
+  	       eth->base + 0x343f0);
+@@ -577,7 +577,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	usleep_range(4295, 4395);
+  	writel(1, eth->base + zx279133_xmac_sopc_send_reg(eth));
+  	zx279133_xmac_set_enabled(eth, true);
+-@@ -732,6 +891,15 @@
++@@ -733,6 +892,15 @@
+  		goto out_restore_gate;
+  
+  	ret = zx279133_xpcs_set_bypass(eth, true);
+@@ -593,7 +593,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	if (ret)
+  		goto out_restore_gate;
+  
+-@@ -784,6 +952,9 @@
++@@ -785,6 +953,9 @@
+  	    interface != PHY_INTERFACE_MODE_SGMII)
+  		return -EOPNOTSUPP;
+  
+@@ -603,7 +603,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  	/* The mode-specific image is applied in mac_link_up(), after PCS link-up. */
+  	return zx279133_xpcs_set_bypass(eth, true);
+  }
+-@@ -797,11 +968,35 @@
++@@ -798,11 +969,35 @@
+  
+  	mutex_lock(&eth->xmac_lock);
+  	WRITE_ONCE(eth->primary_link_up, false);
+@@ -640,7 +640,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
+  }
+  
+  static void zx279133_mac_link_up(struct phylink_config *config,
+-@@ -826,21 +1021,22 @@
++@@ -827,21 +1022,22 @@
+  			goto out_unlock;
+  		}
+  
+diff --git a/target/linux/zte/patches-7.3/737-net-zx279133-v3-zfp-debrand-phy-pon-tnl-mesh.patch b/target/linux/zte/patches-7.3/737-net-zx279133-v3-zfp-debrand-phy-pon-tnl-mesh.patch
+index fdaa52de82..3a7290aa7b 100644
+--- a/target/linux/zte/patches-7.3/737-net-zx279133-v3-zfp-debrand-phy-pon-tnl-mesh.patch
++++ b/target/linux/zte/patches-7.3/737-net-zx279133-v3-zfp-debrand-phy-pon-tnl-mesh.patch
+@@ -377,7 +377,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  #include <linux/bitfield.h>
+  #include <linux/capability.h>
+  #include <linux/compat.h>
+-@@ -12,8 +13,11 @@
++@@ -13,8 +14,11 @@
+  #include <linux/miscdevice.h>
+  #include <linux/module.h>
+  #include <linux/mutex.h>
+@@ -389,7 +389,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  #include <linux/regmap.h>
+  #include <linux/spi/spi.h>
+  #include <linux/uaccess.h>
+-@@ -36,9 +40,26 @@
++@@ -37,12 +41,26 @@
+  #define ZX201_RJ45_MII_CTRL	0x1fc0000
+  #define ZX201_RJ45_PMA_CTRL	0x1840000
+  #define ZX201_PCS_CTRL2		0x1c
+@@ -410,13 +410,13 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +#define ZX201_MII_AN_INTR_EN	BIT(0)
+ +#define ZX201_MII_SGMII_LINK_STS BIT(4)
+ +#define ZX201_MII_PCS_MODE_MASK	GENMASK(2, 1)
+-+#define ZX201_INNERPORT_STATUS	0x0b0021
+-+#define ZX201_INNERPORT_XMAC0_LINK BIT(0)
+-+#define ZX201_INNERPORT_XMAC3_LINK BIT(1)
++ #define ZX201_INNERPORT_STATUS	0x0b0021
++ #define ZX201_INNERPORT_XMAC0_LINK BIT(0)
++ #define ZX201_INNERPORT_XMAC3_LINK BIT(1)
+  
+  #define ZX201_MAC_TX_CTRL	0x000
+  #define ZX201_MAC_RX_CTRL	0x004
+-@@ -78,12 +99,19 @@
++@@ -82,12 +100,19 @@
+  #define ZX201_RJ45_UNI_CTRL	0x080054
+  #define ZX201_RJ45_PLL_STATUS	0x0800cc
+  #define ZX201_RJ45_PLL_LOCK	GENMASK(2, 0)
+@@ -436,7 +436,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  
+  static int miniolt_serdes = -1;
+  module_param(miniolt_serdes, int, 0444);
+-@@ -570,6 +598,30 @@
++@@ -579,6 +604,30 @@
+  	0x00000000,
+  };
+  
+@@ -467,7 +467,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  static int zx201_prepare_pcs(struct regmap *map, unsigned int pcs_ctrl,
+  			     unsigned int mii_ctrl)
+  {
+-@@ -601,6 +653,109 @@
++@@ -610,6 +659,109 @@
+  		return ret;
+  	usleep_range(1000, 1200);
+  	return regmap_write(map, ctrl, control & ~MDIO_CTRL1_LPOWER);
+@@ -577,7 +577,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  }
+  
+  static int zx201_mac_configure(struct regmap *map, unsigned int base,
+-@@ -679,13 +834,76 @@
++@@ -688,13 +840,76 @@
+  	return zx201_mac_configure(map, ZX201_INNERPORT_MAC, 0);
+  }
+  
+@@ -656,7 +656,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	if (!node)
+  		return -ENODEV;
+  	phydev = of_phy_find_device(node);
+-@@ -700,7 +918,7 @@
++@@ -709,7 +924,7 @@
+  		ret = 0; /* netdev owns PHY init once attached */
+  		goto out;
+  	}
+@@ -665,7 +665,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	ret = phy_init_hw(phydev);
+  	if (ret)
+  		goto out;
+-@@ -714,42 +932,201 @@
++@@ -723,42 +938,201 @@
+  	return ret;
+  }
+  
+@@ -888,7 +888,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  }
+  
+  static void zx201_disable_pon(void *context)
+-@@ -944,6 +1321,118 @@
++@@ -955,6 +1329,118 @@
+  }
+  static DEVICE_ATTR_ADMIN_RO(miniolt_gpon_counters);
+  
+@@ -1007,7 +1007,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  static int zx201_rj45_phy_status(struct device *dev, unsigned int *speed,
+  				bool *full_duplex)
+  {
+-@@ -952,7 +1441,7 @@
++@@ -963,7 +1449,7 @@
+  	bool link;
+  	int ret;
+  
+@@ -1016,7 +1016,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	if (!np)
+  		return -ENODEV;
+  	phydev = of_phy_find_device(np);
+-@@ -960,44 +1449,104 @@
++@@ -971,44 +1457,104 @@
+  	if (!phydev)
+  		return -ENODEV;
+  
+@@ -1152,7 +1152,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	ssize_t len;
+  	int ret;
+  
+-@@ -1006,13 +1555,20 @@
++@@ -1017,13 +1563,20 @@
+  		ret = regmap_read(map, ZX201_UNI_RX_STATUS, &cpu_rx);
+  	if (!ret)
+  		ret = regmap_read(map, ZX201_RJ45_PLL_STATUS, &rj45_pll);
+@@ -1179,7 +1179,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	if (ret)
+  		return ret;
+  	len += sysfs_emit_at(buf, len,
+-@@ -1073,6 +1629,16 @@
++@@ -1084,6 +1637,16 @@
+  
+  struct zx201_bus {
+  	struct spi_device *spi;
+@@ -1196,7 +1196,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	u32 frame_gap_us;
+  	bool split_write;
+  };
+-@@ -1299,28 +1865,182 @@
++@@ -1360,28 +1923,182 @@
+  	return devm_gpiochip_add_data(dev, &zg->gc, zg);
+  }
+  
+@@ -1380,7 +1380,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  
+  	ret = of_property_read_u32(spi->dev.of_node, "reset-assert-us", &assert_us);
+  	if (ret && ret != -EINVAL)
+-@@ -1361,9 +2081,12 @@
++@@ -1422,9 +2139,12 @@
+  		dev_info(&spi->dev, "ZX279201 management interface, chip ID %08x\n", id);
+  	}
+  
+@@ -1396,7 +1396,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	ret = devm_add_action_or_reset(&spi->dev, zx201_disable_ports, regmap);
+  	if (ret)
+  		return ret;
+-@@ -1371,15 +2094,40 @@
++@@ -1432,15 +2152,40 @@
+  	ret = zx201_configure_cpu_port(regmap);
+  	if (ret)
+  		return dev_err_probe(&spi->dev, ret, "XMAC0 innerport 10GBASE-R setup failed\n");
+@@ -5157,7 +5157,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	/* Serializes RX and local interrupt enable state. */
+  	spinlock_t irq_lock;
+  	/* Serializes shared XMAC reset and SOPC state with the LAN child. */
+-@@ -1283,7 +1414,11 @@
++@@ -1290,7 +1421,11 @@
+  	bool rx_hash_active;
+  	bool rx_hash_ipv6_active;
+  	bool rx_hash_esp_active;
+@@ -5169,7 +5169,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	u64 ppu_tun_d04_prog[ZX279133_PPU_TUN_D04_WORDS];
+  	atomic64_t rx_esp_hash_packets;
+  	struct zx279133_tun_cfg tun_cfg;
+-@@ -1333,6 +1468,7 @@
++@@ -1340,6 +1475,7 @@
+  	bool ppu_version_valid;
+  	u32 ppu_version_major;
+  	u32 ppu_version_minor;
+@@ -5177,7 +5177,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	bool spa_prepared;
+  	bool nppu_early_prepared;
+  	bool smct_prepared;
+-@@ -1354,6 +1490,7 @@
++@@ -1361,6 +1497,7 @@
+  	bool ptp_agc_prepared;
+  	bool ppu_wifi_d15_loaded;
+  	bool ppu_wifi_d16_loaded;
+@@ -5185,7 +5185,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	bool ppu_wifi_d17_loaded;
+  	bool ppu_wifi_d18_loaded;
+  	u8 woe_staid_v2_table_id;
+-@@ -1370,9 +1507,13 @@
++@@ -1377,9 +1514,13 @@
+  	spinlock_t wifi_sta_lock;
+  	spinlock_t wifi_reorder_lock;
+  	DECLARE_BITMAP(wifi_sta_slot_used, ZX279133_WIFI_MAX_STA_SLOTS);
+@@ -5199,7 +5199,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	atomic64_t wifi_tcf_qid_allocs;
+  	atomic64_t wifi_tcf_qid_frees;
+  	atomic64_t wifi_tcf_qid_overflows;
+-@@ -1408,9 +1549,15 @@
++@@ -1415,9 +1556,15 @@
+  	struct notifier_block wifi_netdev_nb;
+  	struct notifier_block wifi_switchdev_nb;
+  	struct work_struct wifi_sync_work;
+@@ -5215,7 +5215,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  #endif
+  	int irqs[ZX279133_NUM_IRQS];
+  };
+-@@ -1634,10 +1781,12 @@
++@@ -1641,10 +1788,12 @@
+  				    struct net_device *dev,
+  				    const struct sk_buff *skb);
+  int zx279133_np_tun_runtime_sync(struct zx279133_eth *eth);
+@@ -5229,7 +5229,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  void zx279133_tun_schedule_refresh(struct zx279133_eth *eth);
+  int zx279133_ppu_sqm_hooks_set(struct zx279133_eth *eth, bool arm);
+  int zx279133_np_sqm_runtime_sync(struct zx279133_eth *eth, bool enabled);
+-@@ -1647,7 +1796,7 @@
++@@ -1654,7 +1803,7 @@
+  void zx279133_route_set(struct zx279133_eth *eth, bool enabled);
+  int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth);
+  int zx279133_direct_port_bringup(struct zx279133_eth *eth, u32 hw_port);
+@@ -5238,7 +5238,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  int zx279133_spa_pkt_type_runtime(struct zx279133_eth *eth);
+  int zx279133_spa_install_zx201_tpids(struct zx279133_eth *eth);
+  void zx279133_smac_init(struct zx279133_eth *eth, unsigned int smac_idx);
+-@@ -1656,6 +1805,12 @@
++@@ -1663,6 +1812,12 @@
+  void zx279133_smac_link_down(struct zx279133_eth *eth, unsigned int smac_idx);
+  int zx279133_pon_prepare(struct zx279133_eth *eth, bool datapath);
+  void zx279133_pon_detach(struct zx279133_eth *eth, struct net_device *ndev);
+@@ -5251,7 +5251,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  int zx279133_wan_port_bringup(struct zx279133_eth *eth);
+  void zx279133_program_spa_uc_macs(struct zx279133_eth *eth);
+  int zx279133_lan_vport_wan_set(struct zx279133_eth *eth, u16 vport, bool wan);
+-@@ -1763,6 +1918,7 @@
++@@ -1771,6 +1926,7 @@
+  				    unsigned int smac_idx);
+  void zx279133_xmac_stats_work(struct work_struct *work);
+  
+@@ -5259,7 +5259,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  u32 zx279133_ssch_companion_fill(struct zx279133_eth *eth);
+  int zx279133_hardware_prepare(struct zx279133_eth *eth);
+  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
+-@@ -1771,6 +1927,7 @@
++@@ -1779,6 +1935,7 @@
+  int zx279133_wan_vlan_update(struct zx279133_eth *eth, __be16 proto,
+  			    u16 vid, bool add);
+  void zx279133_hardware_unprepare(struct zx279133_eth *eth);
+@@ -5387,7 +5387,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +}
+ --- a/drivers/net/ethernet/zte/zx279133-netdev.c
+ +++ b/drivers/net/ethernet/zte/zx279133-netdev.c
+-@@ -1590,6 +1590,8 @@
++@@ -1594,6 +1594,8 @@
+  	ZX279133_STAT_XDP_TX,
+  	ZX279133_STAT_XDP_REDIRECT,
+  	ZX279133_STAT_XDP_ABORTED,
+@@ -5396,7 +5396,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	ZX279133_STAT_COUNT,
+  };
+  
+-@@ -1666,6 +1668,8 @@
++@@ -1670,6 +1672,8 @@
+  	"xdp_tx",
+  	"xdp_redirect",
+  	"xdp_aborted",
+@@ -5405,7 +5405,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  };
+  
+  static u32 zx279133_hw_stat(struct zx279133_eth *eth, unsigned int offset)
+-@@ -1854,6 +1858,10 @@
++@@ -1858,6 +1862,10 @@
+  				u64_stats_read(&stats->xdp_redirect);
+  			rx_data[ZX279133_STAT_XDP_ABORTED] =
+  				u64_stats_read(&stats->xdp_aborted);
+@@ -5416,7 +5416,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  			rx_data[0] = u64_stats_read(&stats->rx_napi_polls);
+  			rx_data[1] = u64_stats_read(&stats->cpu_polls[0]);
+  			rx_data[2] = u64_stats_read(&stats->cpu_polls[1]);
+-@@ -2290,6 +2298,7 @@
++@@ -2294,6 +2302,7 @@
+  						    struct pcpu_sw_netstats);
+  	if (!ndev->tstats)
+  		return -ENOMEM;
+@@ -5424,7 +5424,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	eth_hw_addr_random(ndev);
+  	netif_carrier_off(ndev);
+  
+-@@ -2315,20 +2324,29 @@
++@@ -2319,20 +2328,29 @@
+  
+  static void zx279133_companion_lan_adjust_link(struct net_device *ndev)
+  {
+@@ -5459,7 +5459,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  }
+  
+  static int zx279133_companion_lan_bind_phy(struct net_device *ndev)
+-@@ -2385,15 +2403,129 @@
++@@ -2389,15 +2407,129 @@
+  
+  	phy_start(ndev->phydev);
+  	phy_start_aneg(ndev->phydev);
+@@ -5589,7 +5589,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  }
+  
+  static int zx279133_companion_lan_get_link_ksettings(struct net_device *ndev,
+-@@ -2412,14 +2544,23 @@
++@@ -2416,14 +2548,23 @@
+  	return phy_ethtool_set_link_ksettings(ndev, cmd);
+  }
+  
+@@ -5613,7 +5613,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	.get_link = zx279133_companion_lan_get_link,
+  	.get_ts_info = ethtool_op_get_ts_info,
+  };
+-@@ -2431,16 +2572,53 @@
++@@ -2435,16 +2576,53 @@
+  	struct zx279133_eth *eth = *(struct zx279133_eth **)netdev_priv(ndev);
+  
+  	return zx279133_flow_offload_setup_tc(eth, ndev, type, type_data);
+@@ -5669,7 +5669,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  };
+  
+  static void zx279133_companion_lan_unregister(void *data)
+-@@ -2450,6 +2628,9 @@
++@@ -2454,6 +2632,9 @@
+  
+  	if (!ndev)
+  		return;
+@@ -5679,7 +5679,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	RCU_INIT_POINTER(eth->companion_lan_ndev, NULL);
+  	synchronize_net();
+  	unregister_netdev(ndev);
+-@@ -2487,21 +2668,23 @@
++@@ -2491,21 +2672,23 @@
+  	SET_NETDEV_DEV(ndev, eth->dev);
+  	ndev->netdev_ops = &zx279133_companion_lan_ops;
+  	ndev->ethtool_ops = &zx279133_companion_lan_ethtool_ops;
+@@ -5707,7 +5707,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	netif_carrier_off(ndev);
+  
+  	ret = register_netdev(ndev);
+-@@ -2519,6 +2702,7 @@
++@@ -2523,6 +2706,7 @@
+  	.ndo_open		= zx279133_open,
+  	.ndo_stop		= zx279133_stop,
+  	.ndo_start_xmit		= zx279133_start_xmit,
+@@ -5715,7 +5715,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	.ndo_tx_timeout		= zx279133_tx_timeout,
+  	.ndo_set_mac_address	= zx279133_set_mac_address,
+  	.ndo_set_rx_mode	= zx279133_set_rx_mode,
+-@@ -2915,12 +3099,12 @@
++@@ -2919,12 +3103,12 @@
+  	return zx279133_vlan_config_sync(zx279133_lan_service_to_eth(service), vids);
+  }
+  
+@@ -5730,7 +5730,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  				      u8 port_idx, u8 mac_idx, u8 hw_port,
+  				      struct net_device *ndev)
+  {
+-@@ -2942,7 +3126,7 @@
++@@ -2946,7 +3130,7 @@
+  	return 0;
+  }
+  
+@@ -5739,7 +5739,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  					u8 port_idx)
+  {
+  	struct zx279133_eth *eth = zx279133_lan_service_to_eth(service);
+-@@ -2974,7 +3158,7 @@
++@@ -2978,7 +3162,7 @@
+  	synchronize_net();
+  }
+  
+@@ -5748,7 +5748,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  				  u8 port_idx)
+  {
+  	struct zx279133_eth *eth = zx279133_lan_service_to_eth(service);
+-@@ -3056,7 +3240,7 @@
++@@ -3060,7 +3244,7 @@
+  	return ret;
+  }
+  
+@@ -5757,7 +5757,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  				   u8 port_idx)
+  {
+  	struct zx279133_eth *eth = zx279133_lan_service_to_eth(service);
+-@@ -3070,7 +3254,7 @@
++@@ -3074,7 +3258,7 @@
+  	mutex_unlock(&eth->datapath_lock);
+  }
+  
+@@ -5766,7 +5766,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  				      u8 mac_idx, int speed, int duplex)
+  {
+  	struct zx279133_eth *eth = zx279133_lan_service_to_eth(service);
+-@@ -3091,7 +3275,7 @@
++@@ -3095,7 +3279,7 @@
+  	zx279133_wan_port_schedule_sync(eth);
+  }
+  
+@@ -5775,7 +5775,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  					u8 mac_idx)
+  {
+  	struct zx279133_eth *eth = zx279133_lan_service_to_eth(service);
+-@@ -3109,7 +3293,7 @@
++@@ -3113,7 +3297,7 @@
+  	zx279133_wan_port_schedule_sync(eth);
+  }
+  
+@@ -5784,7 +5784,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  					  struct sk_buff *skb,
+  					  struct net_device *ndev, u8 hw_port)
+  {
+-@@ -3123,21 +3307,21 @@
++@@ -3127,21 +3311,21 @@
+  	return zx279133_start_xmit_common(skb, eth->ndev, ndev);
+  }
+  
+@@ -5809,7 +5809,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  int zx279133_pon_prepare(struct zx279133_eth *eth, bool datapath)
+  {
+  	int ret;
+-@@ -3230,14 +3414,14 @@
++@@ -3234,14 +3418,14 @@
+  	.netdev_setup_tc = zx279133_lan_netdev_setup_tc,
+  	.port_wan_set = zx279133_lan_port_wan_set,
+  	.vlan_sync = zx279133_lan_vlan_sync,
+@@ -5973,7 +5973,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	eth->zx201_tagging = !eth->is_zx279132 && eth->multi_port_mode &&
+  		eth->primary_hw_port == 5 &&
+  		of_property_read_bool(dev->of_node, "zte,companion-port");
+-@@ -1686,6 +1715,7 @@
++@@ -1687,6 +1716,7 @@
+  	spin_lock_init(&eth->rx_buffer_lock);
+  	atomic_set(&eth->rx_poll_active, 0);
+  	spin_lock_init(&eth->tx_lock);
+diff --git a/target/linux/zte/patches-7.3/739-net-zx279133-fttr-uni56-datapath.patch b/target/linux/zte/patches-7.3/739-net-zx279133-fttr-uni56-datapath.patch
+index b8e9aeecdf..d875d7ffed 100644
+--- a/target/linux/zte/patches-7.3/739-net-zx279133-fttr-uni56-datapath.patch
++++ b/target/linux/zte/patches-7.3/739-net-zx279133-fttr-uni56-datapath.patch
+@@ -117,7 +117,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	u8 primary_xmac_index;
+  	u8 primary_hw_port;
+  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
+-@@ -1434,6 +1471,14 @@
++@@ -1441,6 +1478,14 @@
+  		u64 key;
+  		unsigned long stamp;
+  	} tun_sta_cache[2][16];
+@@ -132,7 +132,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	u32 rx_hash_loads;
+  	u8 rx_rss_map[2]; /* WAN, LAN: each bit selects one Linux RX queue. */
+  	u8 saved_rx_rss_map[2];
+-@@ -1614,8 +1659,11 @@
++@@ -1621,8 +1666,11 @@
+  	words[1] = 0x0000ffffU;
+  	words[2] = 0xffffffffU;
+  	words[3] = 0x00003fffU;
+@@ -145,7 +145,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  }
+  
+  static inline bool zx279133_is_pon_hw_port(const struct zx279133_eth *eth,
+-@@ -1643,19 +1691,25 @@
++@@ -1650,19 +1698,25 @@
+  	}
+  
+  	primary_first = eth->ndev && !strcmp(eth->ndev->name, "lan1");
+@@ -174,7 +174,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  			hwp = (step < ARRAY_SIZE(eth->phys_ports)) ?
+  			      eth->phys_ports[step].hw_port :
+  			      eth->primary_hw_port;
+-@@ -1919,7 +1973,13 @@
++@@ -1927,7 +1981,13 @@
+  void zx279133_xmac_stats_work(struct work_struct *work);
+  
+  bool zx279133_wan_mac_admitted(struct zx279133_eth *eth, const u8 *mac);
+@@ -188,7 +188,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  int zx279133_hardware_prepare(struct zx279133_eth *eth);
+  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
+  			      const unsigned long *vids);
+-@@ -1932,6 +1992,31 @@
++@@ -1940,6 +2000,31 @@
+  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
+  int zx279133_miniolt_register(struct zx279133_eth *eth);
+  int zx279133_companion_lan_register(struct zx279133_eth *eth);
+@@ -273,7 +273,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++)
+  		zx279133_netdev_stats_init(&eth->phys_ports[i].stats);
+  	zx279133_netdev_stats_init(&eth->pon_stats);
+-@@ -2256,15 +2263,25 @@
++@@ -2257,15 +2264,25 @@
+  		return dev_err_probe(dev, ret,
+  				     "failed to register companion LAN netdev\n");
+  
+@@ -1550,7 +1550,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  		if (miniolt && netif_running(miniolt))
+  			netif_tx_wake_all_queues(miniolt);
+  		rcu_read_unlock();
+-@@ -440,9 +452,9 @@
++@@ -444,9 +456,9 @@
+  		iph->protocol == IPPROTO_TCP;
+  }
+  
+@@ -1563,7 +1563,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  {
+  	struct zx279133_eth *eth = netdev_priv(hw_ndev);
+  	unsigned int queue = skb_get_queue_mapping(skb);
+-@@ -490,9 +502,11 @@
++@@ -494,9 +506,11 @@
+  			ndev == rcu_access_pointer(eth->miniolt_ndev);
+  		bool is_comp_lan_tx = eth->zx201_tagging &&
+  			ndev == rcu_access_pointer(eth->companion_lan_ndev);
+@@ -1576,7 +1576,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  				       ETH_ZLEN + ZX279133_ZX201_TAG_LEN :
+  				       ETH_ZLEN;
+  
+-@@ -538,7 +552,8 @@
++@@ -542,7 +556,8 @@
+  		if (ndev == eth->ndev ||
+  		    (eth->zx201_tagging &&
+  		     (ndev == rcu_access_pointer(eth->miniolt_ndev) ||
+@@ -1586,7 +1586,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  			tx_port = eth->primary_hw_port;
+  		} else if (is_pon_tx) {
+  			tx_port = 6;
+-@@ -673,13 +688,22 @@
++@@ -677,13 +692,22 @@
+  			}
+  		}
+  		if (eth->zx201_tagging &&
+@@ -1614,7 +1614,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	}
+  	slot->skb = skb;
+  	slot->ndev = ndev;
+-@@ -2198,7 +2222,16 @@
++@@ -2202,7 +2226,16 @@
+  	rcu_read_lock();
+  	miniolt = rcu_dereference(eth->miniolt_ndev);
+  	if (miniolt) {
+@@ -1632,7 +1632,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  			netif_carrier_on(miniolt);
+  		else
+  			netif_carrier_off(miniolt);
+-@@ -2326,13 +2359,16 @@
++@@ -2330,13 +2363,16 @@
+  {
+  	struct zx279133_eth *eth = *(struct zx279133_eth **)netdev_priv(ndev);
+  	struct phy_device *phydev = ndev->phydev;
+@@ -1650,7 +1650,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  		netif_carrier_on(ndev);
+  		netif_tx_wake_all_queues(ndev);
+  		if (!was_up)
+-@@ -2341,11 +2377,13 @@
++@@ -2345,11 +2381,13 @@
+  				    phydev->duplex == DUPLEX_FULL ?
+  				    "Full" : "Half");
+  	} else {
+diff --git a/target/linux/zte/patches-7.3/740-net-zx279133-native-multicast-offload.patch b/target/linux/zte/patches-7.3/740-net-zx279133-native-multicast-offload.patch
+index 9be476f424..67ad685681 100644
+--- a/target/linux/zte/patches-7.3/740-net-zx279133-native-multicast-offload.patch
++++ b/target/linux/zte/patches-7.3/740-net-zx279133-native-multicast-offload.patch
+@@ -1930,7 +1930,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
+  	 zx279133-wifi.o zx279133-woe.o zx279133-qca-woe.o \
+ --- a/drivers/net/ethernet/zte/zx279133.h
+ +++ b/drivers/net/ethernet/zte/zx279133.h
+-@@ -1426,6 +1426,8 @@
++@@ -1433,6 +1433,8 @@
+  	struct mutex np_ind_lock;
+  	/* Atomic leaf lock + per-bit nesting refcounts for NPPT+0xb8 & PPS+0x1c */
+  	spinlock_t gate_lock;
+@@ -1941,7 +1941,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
+  	/* Serializes read-modify-write of shared WANID table entries. */
+ --- a/drivers/net/ethernet/zte/zx279133-main.c
+ +++ b/drivers/net/ethernet/zte/zx279133-main.c
+-@@ -1739,6 +1739,7 @@
++@@ -1740,6 +1740,7 @@
+  	mutex_init(&eth->datapath_lock);
+  	mutex_init(&eth->np_ind_lock);
+  	spin_lock_init(&eth->gate_lock);
+diff --git a/target/linux/zte/patches-7.3/741-net-zx279132-g7615-wan-lan-up-port.patch b/target/linux/zte/patches-7.3/741-net-zx279132-g7615-wan-lan-up-port.patch
+index f4c8c80874..46d111a68f 100644
+--- a/target/linux/zte/patches-7.3/741-net-zx279132-g7615-wan-lan-up-port.patch
++++ b/target/linux/zte/patches-7.3/741-net-zx279132-g7615-wan-lan-up-port.patch
+@@ -479,7 +479,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	u16 rx_bp_prod;
+  	u8 rx_poll_cursor[2];
+  	u16 rx_refill_pending;
+-@@ -1458,9 +1699,24 @@
++@@ -1465,9 +1706,24 @@
+  	bool zfp_mesh_loaded;
+  	bool ppu_tun_ext_active;
+  	bool ppu_tun_classify_active;
+@@ -504,7 +504,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	struct zx279133_tun_ctx __rcu *tun_ctx;
+  	u32 tun_ctx_seq;
+  	struct notifier_block tun_netdev_nb;
+-@@ -1479,6 +1735,7 @@
++@@ -1486,6 +1742,7 @@
+  		const struct zx279133_tun_ctx *ctx;
+  		struct net_device *dev;
+  		int genid;
+@@ -512,7 +512,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  		bool valid;
+  	} tun_v6_rt_cache[2][16];
+  	u32 rx_hash_loads;
+-@@ -1492,6 +1749,7 @@
++@@ -1499,6 +1756,7 @@
+  	bool epon_1g_cap_applied;
+  	bool serdes_powered;
+  	bool serdes_rearm_needed;
+@@ -520,7 +520,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	bool np_reset_prepared;
+  	bool greg_prepared;
+  	bool dma_prepared;
+-@@ -1509,6 +1767,12 @@
++@@ -1516,6 +1774,12 @@
+  	bool se_age_done;
+  	bool ppu_mcode_prepared;
+  	bool ppu_prolog_active;
+@@ -533,7 +533,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	bool ppu_usb_d22_loaded;
+  	u32 ppu_firmware_crc32;
+  	bool vid_key_active;
+-@@ -1606,6 +1870,11 @@
++@@ -1613,6 +1877,11 @@
+  	atomic64_t wifi_reo_bar_traps;
+  	u32 wifi_reo_last_dw[4];
+  #endif
+@@ -545,7 +545,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	int irqs[ZX279133_NUM_IRQS];
+  };
+  
+-@@ -1645,8 +1914,22 @@
++@@ -1652,8 +1921,22 @@
+  static inline u32 zx279133_eram_post_qmg_block(const struct zx279133_eth *eth,
+  					       u32 blk133)
+  {
+@@ -570,7 +570,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  }
+  
+  static inline u8 zx279133_pon_hw_port(const struct zx279133_eth *eth)
+-@@ -1836,18 +2119,52 @@
++@@ -1843,18 +2126,52 @@
+  void zx279133_nppt_l2br_observe_skb(struct zx279133_eth *eth,
+  				    struct net_device *dev,
+  				    const struct sk_buff *skb);
+@@ -623,7 +623,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  void zx279133_flow_offload_resync(struct zx279133_eth *eth);
+  void zx279133_route_set(struct zx279133_eth *eth, bool enabled);
+  int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth);
+-@@ -1890,6 +2207,8 @@
++@@ -1897,6 +2214,8 @@
+  void zx279133_wanid_put(struct zx279133_eth *eth, u8 wanid, u8 nat_users);
+  #ifdef CONFIG_DEBUG_FS
+  int zx279133_wanid_debugfs_init(struct zx279133_eth *eth);
+@@ -632,7 +632,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  #else
+  static inline int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
+  {
+-@@ -1904,6 +2223,8 @@
++@@ -1911,6 +2230,8 @@
+  			     u64 *packets, u64 *bytes);
+  int zx279133_fast_age_read_clear(struct zx279133_eth *eth, u32 age,
+  				 bool *used);
+@@ -641,7 +641,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  int zx279133_flow_offload_init(struct zx279133_eth *eth);
+  void zx279133_flow_offload_flush(struct zx279133_eth *eth);
+  int zx279133_flow_offload_reset(struct zx279133_eth *eth);
+-@@ -1978,10 +2299,38 @@
++@@ -1986,10 +2307,38 @@
+  /* All FTTR downstream, offloaded or from the CPU, uses this port queue. */
+  #define ZX279133_FTTR_SSCH_QID		4U
+  #define ZX279133_FTTR_TX_CTRL		(0x08000000U | (ZX279133_FTTR_SSCH_QID << 16))
+@@ -681,7 +681,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  int zx279133_hardware_prepare(struct zx279133_eth *eth);
+  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
+  			      const unsigned long *vids);
+-@@ -2013,9 +2362,24 @@
++@@ -2021,9 +2370,24 @@
+  	return zx279133_fttr_rx_isolate_drop(eth, fndev, skb, vid);
+  }
+  u16 zx279133_fttr_lookup_gem(struct zx279133_eth *eth, const u8 *da, u16 vid);
+@@ -2034,7 +2034,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	return len;
+  }
+  
+-@@ -1716,7 +2511,13 @@
++@@ -1717,7 +2512,13 @@
+  	eth->tun_cfg.v6_plen = 18;
+  	eth->tun_cfg.enabled = false;
+  	eth->tun_cfg.auto_discover = false;
+@@ -2049,7 +2049,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	u64_stats_init(&eth->rx_stats[0].syncp);
+  	u64_stats_init(&eth->rx_stats[1].syncp);
+  	spin_lock_init(&eth->rx_buffer_lock);
+-@@ -1737,6 +2538,7 @@
++@@ -1738,6 +2539,7 @@
+  	init_waitqueue_head(&eth->qos.telem_wq);
+  	mutex_init(&eth->xmac_lock);
+  	mutex_init(&eth->datapath_lock);
+@@ -2057,7 +2057,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	mutex_init(&eth->np_ind_lock);
+  	spin_lock_init(&eth->gate_lock);
+  	spin_lock_init(&eth->zcam_lock);
+-@@ -2021,6 +2823,9 @@
++@@ -2022,6 +2824,9 @@
+  		if (ret)
+  			return ret;
+  	}
+@@ -2067,7 +2067,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	ret = devm_device_add_group(dev, &zx279133_accel_group);
+  	if (ret)
+  		return ret;
+-@@ -2030,9 +2835,17 @@
++@@ -2031,9 +2836,17 @@
+  	if (ret)
+  		return dev_err_probe(dev, ret,
+  				     "failed to register TUN netdev notifier\n");
+@@ -2128,7 +2128,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  		zx279133_program_spa_uc_macs(eth);
+  	}
+  
+-@@ -586,6 +609,7 @@
++@@ -590,6 +613,7 @@
+  				pon_ctrl = (pon_ctrl & ~0x00070000U) |
+  					   ((u32)qid << 16);
+  		}
+@@ -2136,7 +2136,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	}
+  
+  	dma = dma_map_single(eth->dev, skb->data, skb->len, DMA_TO_DEVICE);
+-@@ -689,7 +713,10 @@
++@@ -693,7 +717,10 @@
+  		}
+  		if (eth->zx201_tagging &&
+  		    ndev == rcu_access_pointer(eth->miniolt_ndev))
+@@ -2148,7 +2148,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  		else if (eth->zx201_tagging &&
+  			 (ndev == eth->ndev ||
+  			  ndev == rcu_access_pointer(eth->companion_lan_ndev) ||
+-@@ -700,10 +727,42 @@
++@@ -704,10 +731,42 @@
+  			  ZX279133_SQM_SKB_PRIO_MAGIC))
+  			desc->metadata[4] =
+  				cpu_to_le32(ndev == rcu_access_pointer(eth->companion_fttr_ndev) ?
+diff --git a/target/linux/zte/patches-7.3/751-net-zx279133-routed-multicast-ttl-smac.patch b/target/linux/zte/patches-7.3/751-net-zx279133-routed-multicast-ttl-smac.patch
+index d84515b23a..899de4d48c 100644
+--- a/target/linux/zte/patches-7.3/751-net-zx279133-routed-multicast-ttl-smac.patch
++++ b/target/linux/zte/patches-7.3/751-net-zx279133-routed-multicast-ttl-smac.patch
+@@ -1058,7 +1058,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
+  	u32 fttr_tag_map_addr;
+  	/* zfp-fttr-gem-tail hook PCs for the RX hash layout of this boot */
+  	u16 fttr_gem_tail_exit[2];
+-@@ -2377,6 +2386,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
++@@ -2385,6 +2394,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
+  struct seq_file;
+  void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s);
+  int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem);
+diff --git a/target/linux/zte/patches-7.3/763-net-zx279133-zfp-6in4.patch b/target/linux/zte/patches-7.3/763-net-zx279133-zfp-6in4.patch
+index 3722a6c4aa..4b5898ddbd 100644
+--- a/target/linux/zte/patches-7.3/763-net-zx279133-zfp-6in4.patch
++++ b/target/linux/zte/patches-7.3/763-net-zx279133-zfp-6in4.patch
+@@ -1334,7 +1334,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
+  /*
+   * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw),
+   * loaded only while it is active; IDLE otherwise:
+-@@ -2211,6 +2219,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
++@@ -2218,6 +2226,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
+  				  const unsigned char *addr);
+  int zx279133_program_wanid_cpu_mac(struct zx279133_eth *eth,
+  				   const unsigned char *addr);
+-- 
+2.53.0.windows.2
+

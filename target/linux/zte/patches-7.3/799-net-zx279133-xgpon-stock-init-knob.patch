@@ -18,9 +18,10 @@ Add a boot-time bitmask module parameter so a bench can switch each one
 to the stock value and compare. The default (0) keeps the current
 behaviour.
 
+---
 --- a/drivers/net/ethernet/zte/zx279133-pon.c
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -261,6 +261,28 @@
+@@ -259,6 +259,28 @@ module_param(epon_stall_recovery, bool, 0644);
  MODULE_PARM_DESC(epon_stall_recovery,
  		 "Enable EPON/10G-EPON offline MPCP stall L1/L2 auto-recovery (default true)");
  
@@ -49,7 +50,7 @@ behaviour.
  static bool disable_tx;
  module_param(disable_tx, bool, 0444);
  MODULE_PARM_DESC(disable_tx,
-@@ -3452,6 +3474,7 @@
+@@ -3490,6 +3512,7 @@ static int zx279133_pon_hw_init(struct zx279133_pon *pon, u8 mode, bool force)
  		zx279133_cpu_pll_transition_unlock();
  	if (mode == ZTE_PON_MODE_XGPON || mode == ZTE_PON_MODE_XGSPON) {
  		u16 sn_alloc = (mode == ZTE_PON_MODE_XGSPON) ? 0x3fe : 0x3ff;
@@ -57,7 +58,7 @@ behaviour.
  
  		val = readl(pon->pon_base + 0x58000);
  		writel(val | 0x1f, pon->pon_base + 0x58000);
-@@ -3516,8 +3539,10 @@
+@@ -3554,8 +3577,10 @@ static int zx279133_pon_hw_init(struct zx279133_pon *pon, u8 mode, bool force)
  		writel(val | BIT(0), pon->pon_base + 0x58004);
  
  		val = readl(pon->pon_base + 0x59404);
@@ -70,7 +71,7 @@ behaviour.
  
  		val = readl(pon->pon_base + 0x59008);
  		writel((val & ~0x3fffU) | 8U, pon->pon_base + 0x59008);
-@@ -3528,15 +3553,27 @@
+@@ -3566,15 +3591,27 @@ static int zx279133_pon_hw_init(struct zx279133_pon *pon, u8 mode, bool force)
  		val = readl(pon->pon_base + 0x598d4);
  		writel(val | BIT(0), pon->pon_base + 0x598d4);
  

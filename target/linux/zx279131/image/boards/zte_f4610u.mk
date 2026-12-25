@@ -12,7 +12,8 @@ define Device/zte_f4610u
   DEVICE_MODEL := ZXHN F4610U
   DEVICE_DTS := zx279131-zte-f4610u
   SUPPORTED_DEVICES += zte,f4610u
-  DEVICE_PACKAGES += kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata
+  DEVICE_PACKAGES += kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata \
+                     pciutils usbutils iw ethtool i2c-tools
   IMAGES :=
 endef
 TARGET_DEVICES += zte_f4610u

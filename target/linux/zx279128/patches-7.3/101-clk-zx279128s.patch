@@ -5,7 +5,7 @@ new file mode 100644
 index 000000000..c2d515b5f
 --- /dev/null
 +++ b/drivers/clk/clk-zx279128s.c
-@@ -0,0 +1,760 @@
+@@ -0,0 +1,761 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE zx279128s clocks: the top CRM and the CRPMs of the two groups of low
@@ -595,6 +595,7 @@ index 000000000..c2d515b5f
 +	spin_lock_irqsave(gate->lock, flags);
 +	val = readl(gate->reg);
 +	val &= ~gate->clk_on;
++	val |= gate->clk_off;
 +	writel(val, gate->reg);
 +	spin_unlock_irqrestore(gate->lock, flags);
 +}

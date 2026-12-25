@@ -13,6 +13,7 @@
  */
 
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/thermal/thermal.h>
 #include "zx279133.dtsi"
 
 / {
@@ -71,9 +72,47 @@
 		i2c-gpio,delay-us = <5>;
 	};
 
+	cpus {
+		onu_cpu0: cpu@0 {
+			#cooling-cells = <2>;
+		};
+
+		cpu@1 {
+			#cooling-cells = <2>;
+		};
+	};
+
+	/*
+	 * Limits of the stock cpu_ctrl.ko: above 110 C the CPU runs at its
+	 * lowest clock until 100 C, at 125 C the unit powers off. State 6 is
+	 * 500 or 688 MHz, depending on the OPP list of the board.
+	 */
 	thermal-zones {
 		soc-thermal {
+			polling-delay = <10000>;
+			polling-delay-passive = <1000>;
 			thermal-sensors = <&pvt>;
+
+			trips {
+				onu_hot: onu-hot {
+					temperature = <110000>;
+					hysteresis = <10000>;
+					type = "passive";
+				};
+
+				onu-critical {
+					temperature = <125000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				onu-map0 {
+					trip = <&onu_hot>;
+					cooling-device = <&onu_cpu0 6 THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 	};
 };

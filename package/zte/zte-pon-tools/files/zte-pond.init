@@ -352,7 +352,7 @@ has_symmetric_10g_optics() {
 	if [ -r "$CALIB_STATE" ]; then
 		chip="$(sed -n 's/^calib_chip=//p' "$CALIB_STATE" 2>/dev/null | tr -d ' \t\r' | head -n 1)"
 		case "$chip" in
-			GN28L98*|HN28L99*|UX3362*) return 0 ;;
+			GN28L96*|GN28L98*|HN28L99*|UX3362*) return 0 ;;
 		esac
 	fi
 	return 1
@@ -636,8 +636,11 @@ ensure_bosa_calibration() {
 
 # stop takes the service out of procd together with its reload trigger.
 # Register it again without an instance, so that a later change of
-# /etc/config/pon (uci and reload_config) still starts it.
+# /etc/config/pon (uci and reload_config) still starts it. Not with the init
+# script disabled or on a board without PON hardware.
 register_without_instance() {
+	enabled || return 0
+	has_pon_hardware || return 0
 	procd_open_service "$(basename "${basescript:-$initscript}")" "$initscript"
 	procd_close_service
 }

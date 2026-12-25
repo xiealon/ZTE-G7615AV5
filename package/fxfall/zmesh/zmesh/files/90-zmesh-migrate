@@ -56,17 +56,17 @@ legacy_role() {
 	esac
 }
 
-for opt in enabled bridge network blind_plug_wan fttr_cascade oem_direct_pair \
-	   wps_gate_1905 hidden smart_connect essid_suffix mlo_enable \
+for opt in enabled bridge network fttr_cascade \
+	   wps_gate_1905 hidden smart_connect essid_suffix \
 	   beacon_interval guest_enabled guest_duration_hours wifi5_compat \
-	   led_enabled iot_enabled acl_mode mobility_domain ft_over_ds \
-	   roam_rssi_2g roam_rssi_5g roam_force backhaul_mode backhaul_band \
+	   led_enabled iot_enabled acl_mode mobility_domain \
+	   roam_rssi_2g roam_rssi_5g roam_force \
 	   backhaul_channel fttr_slave tp_al_mac onboard_state controller_id \
 	   mesh_token mesh_key user_disabled auto_adopt_fttr auto_adopt_state \
-	   agent_disabled market_sign tp_token_ssid tp_token_hist \
+	   agent_disabled tp_token_ssid tp_token_hist \
 	   fttr_auto_enroll roam_11r roam_11k roam_11v band_steering \
-	   roam_rssi_threshold roam_hysteresis roam_cooldown roam_auto_steer \
-	   mesh_id mesh_rssi_threshold fast_roam_offload mesh_v2; do
+	   roam_rssi_threshold roam_hysteresis roam_auto_steer \
+	   mesh_id mesh_rssi_threshold fast_roam_offload; do
 	copy "$opt"
 done
 

@@ -45,11 +45,13 @@ stop_service() {
 
 # stop takes the service out of procd together with its reload trigger. Keep
 # it registered, without an instance, while the audit is switched off, so
-# that uci and reload_config alone start it again.
+# that uci and reload_config alone start it again. Not with the init script
+# disabled: then it stays out of procd.
 service_stopped() {
 	local AuditEnabled=0
-	zaudit_read_enabled
 
+	enabled || return 0
+	zaudit_read_enabled
 	[ "$AuditEnabled" -eq 0 ] || return 0
 	procd_open_service "$(basename "${basescript:-$initscript}")" "$initscript"
 	procd_close_service

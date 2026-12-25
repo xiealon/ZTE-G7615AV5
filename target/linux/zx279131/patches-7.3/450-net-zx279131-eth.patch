@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,2706 @@
+@@ -0,0 +1,3342 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -29,6 +29,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#include <linux/dma-mapping.h>
 +#include <linux/etherdevice.h>
 +#include <linux/if_ether.h>
++#include <linux/if_bridge.h>
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
 +#include <linux/kernel.h>
@@ -44,6 +45,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#include <linux/processor.h>
 +#include <linux/random.h>
 +#include <linux/rcupdate.h>
++#include <linux/rtnetlink.h>
 +#include <linux/skbuff.h>
 +#include <linux/spinlock.h>
 +#include <linux/string.h>
@@ -52,6 +54,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#include <linux/uaccess.h>
 +#include <linux/workqueue.h>
 +#include <net/flow_offload.h>
++#include <net/switchdev.h>
 +#include <net/pkt_cls.h>
 +
 +#define ZX_ETH_PORTS		4
@@ -65,10 +68,24 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#define ZX_ETH_TX_WAKE_THRESH	0x180
 +#define ZX_ETH_TX_MIN_FREE	0x190
 +
++#define ZX_SW_CPU_TRAP		0x800u
++#define ZX_SW_SBRG_PORT_CTRL	0x1c004u
++#define ZX_SW_SBRG_FLUSH_PORTS_SHIFT	10
++#define ZX_SW_SBRG_FLUSH_PORTS	(0x3ffu << ZX_SW_SBRG_FLUSH_PORTS_SHIFT)
++#define ZX_SW_SBRG_FLUSH	BIT(20)
++#define ZX_SW_SBRG_LEARN	0x1c1c0u
++#define ZX_SW_SBRG_EGRESS(bp)	(0x1c3c0u + 4u * (bp))
++#define ZX_SW_VLAN_VALID	BIT(0)
++#define ZX_SW_VLAN_ATTR_UNMOD	3u
++#define ZX_SW_VLAN_CPU_PORT	0
++#define ZX_SW_VLAN_GE_PORT(i)	((i) + 1)
++
 +#include "zx279131_pon.h"
 +
 +struct zx_eth;
 +struct zx_pp_offload;
++
++static struct zx_eth __rcu *zx_eth_global;
 +
 +struct zx_eth_pon_rx_hook {
 +	zx279131_pon_rx_fn fn;
@@ -130,8 +147,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +	void *rx_ring;
 +	phys_addr_t rx_ring_phys;
-+	void *rx_aux;
-+	phys_addr_t rx_aux_phys;
++	void *pon_tx_ring;
++	phys_addr_t pon_tx_ring_phys;
 +	void *tx_ring;
 +	phys_addr_t tx_ring_phys;
 +	void *tbl1;
@@ -142,6 +159,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 rxq_tail[16];
 +	u32 tx_prod;
 +	u32 tx_pending;
++	u32 pon_tx_prod;
 +	u32 offload_tx_pending;
 +
 +	bool need_wake_lan;
@@ -157,8 +175,19 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 bmu_credit;
 +
 +	spinlock_t tx_lock;
++	spinlock_t pon_tx_lock;
 +	spinlock_t bmu_lock;
 +	struct mutex open_lock;
++
++	struct mutex l2_lock;
++	struct delayed_work l2_work;
++	struct notifier_block l2_nb;
++	struct notifier_block l2_switchdev_nb;
++	bool l2_netdev_registered;
++	bool l2_switchdev_registered;
++	bool l2_enabled;
++	u32 l2_mask;
++	u32 l2_ports;
 +
 +	struct zx_pp_offload *offload;
 +};
@@ -181,6 +210,346 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +static inline void zx_sw_wr(struct zx_eth *g, u32 off, u32 val)
 +{
 +	writel(val, g->sw + off);
++}
++
++static int zx_sw_ind_wait(struct zx_eth *g)
++{
++	int i;
++
++	for (i = 0; i < 200; i++) {
++		if (zx_sw_rd(g, 0x1c018) & 1)
++			return 0;
++		usleep_range(5, 10);
++	}
++	return -ETIMEDOUT;
++}
++
++static int zx_sw_vlan_write(struct zx_eth *g, u32 vid, u32 member)
++{
++	int ret;
++
++	ret = zx_sw_ind_wait(g);
++	if (ret)
++		return ret;
++
++	zx_sw_wr(g, 0x1c014, 0x01000000u | vid);
++	usleep_range(30, 40);
++	zx_sw_wr(g, 0x1c024, 0);
++	zx_sw_wr(g, 0x1c020, 0);
++	zx_sw_wr(g, 0x1c01c, member);
++	wmb();
++	usleep_range(30, 40);
++	return zx_sw_ind_wait(g);
++}
++
++/*
++ * Only the CPU/PP port (VLAN table field 0) and the enabled GE ports
++ * (fields 1..4) are ever made members.  Fields 5..9 are not GE ports on
++ * this SoC and must stay out of the mask.  All member attributes are
++ * "unmodify" so non-VLAN-filtering Linux bridge semantics are preserved.
++ */
++static u32 zx_sw_vlan_member_mask(u32 port_mask)
++{
++	u32 mask = ZX_SW_VLAN_VALID;
++
++	mask |= ZX_SW_VLAN_ATTR_UNMOD <<
++		(1 + 2 * ZX_SW_VLAN_CPU_PORT);
++	for (; port_mask; port_mask &= port_mask - 1) {
++		u32 p = __ffs(port_mask);
++
++		mask |= ZX_SW_VLAN_ATTR_UNMOD <<
++			(1 + 2 * ZX_SW_VLAN_GE_PORT(p));
++	}
++	return mask;
++}
++
++static int zx_sw_vlan_set_members(struct zx_eth *g, u32 member)
++{
++	u32 vid;
++	int ret;
++
++	for (vid = 0; vid < 4096; vid++) {
++		ret = zx_sw_vlan_write(g, vid, member);
++		if (ret)
++			return ret;
++	}
++	wmb();
++	return 0;
++}
++
++/*
++ * Match the SBRG switch setup used by the ZX279128S driver: while hardware
++ * switching is enabled, an egress mask contains only the other hardware
++ * ports of the same bridge, and source learning is restricted to those
++ * ports.  CPU-bound, broadcast, multicast, and unknown-unicast frames are
++ * steered to the CPU by the switch's packet-deal configuration instead of
++ * the per-port egress mask.  With offload disabled, restore the driver's
++ * stock CPU-only egress masks and all-port learning mask.
++ */
++static void zx_sw_set_egress(struct zx_eth *g, u32 port_mask)
++{
++	int i, j;
++
++	for (i = 0; i < ZX_ETH_PORTS; i++) {
++		u32 egress = 0;
++
++		if (!port_mask) {
++			egress = BIT(ZX_SW_VLAN_CPU_PORT);
++		} else if (port_mask & BIT(i)) {
++			for (j = 0; j < ZX_ETH_PORTS; j++) {
++				if (j != i && (port_mask & BIT(j)))
++					egress |= BIT(ZX_SW_VLAN_GE_PORT(j));
++			}
++		}
++		zx_sw_wr(g, ZX_SW_SBRG_EGRESS(ZX_SW_VLAN_GE_PORT(i)),
++			 egress);
++	}
++}
++
++static void zx_sw_set_learn(struct zx_eth *g, u32 port_mask)
++{
++	zx_sw_wr(g, ZX_SW_SBRG_LEARN,
++		 port_mask ? port_mask << 1 : 0xffu);
++}
++
++/*
++ * The ZX279131 SBRG port-control register carries the 10-port source-MAC
++ * clear mask in bits 10..19 and the self-clearing clear strobe in bit 20
++ * (tm.ko logical registers 1/2 in its SBRG register table).  This is the
++ * 10-port layout corresponding to ZX279128S's FLUSH_PORTS/FLUSH fields.
++ */
++static void zx_sw_flush_fdb(struct zx_eth *g)
++{
++	u32 val = zx_sw_rd(g, ZX_SW_SBRG_PORT_CTRL) &
++		  ~(ZX_SW_SBRG_FLUSH_PORTS | ZX_SW_SBRG_FLUSH);
++
++	zx_sw_wr(g, ZX_SW_SBRG_PORT_CTRL,
++		 val | ZX_SW_SBRG_FLUSH_PORTS | ZX_SW_SBRG_FLUSH);
++	usleep_range(1000, 2000);
++	zx_sw_wr(g, ZX_SW_SBRG_PORT_CTRL, val);
++}
++
++static bool zx_sw_port_flags_ok(struct net_device *dev)
++{
++	if (!br_port_flag_is_set(dev, BR_LEARNING) ||
++	    !br_port_flag_is_set(dev, BR_FLOOD) ||
++	    !br_port_flag_is_set(dev, BR_MCAST_FLOOD) ||
++	    !br_port_flag_is_set(dev, BR_BCAST_FLOOD))
++		return false;
++	if (br_port_flag_is_set(dev, BR_ISOLATED) ||
++	    br_port_flag_is_set(dev, BR_PORT_LOCKED) ||
++	    br_port_flag_is_set(dev, BR_HAIRPIN_MODE) ||
++	    br_port_flag_is_set(dev, BR_PROXYARP) ||
++	    br_port_flag_is_set(dev, BR_PROXYARP_WIFI) ||
++	    br_port_flag_is_set(dev, BR_MRP_AWARE) ||
++	    br_port_flag_is_set(dev, BR_PORT_MAB))
++		return false;
++	return true;
++}
++
++static bool zx_sw_is_port(const struct zx_eth *g,
++			  const struct net_device *dev)
++{
++	int i;
++
++	for (i = 0; i < ZX_ETH_PORTS; i++) {
++		if (g->ports[i] && g->ports[i]->netdev == dev)
++			return true;
++	}
++	return false;
++}
++
++/*
++ * Be conservative about hardware L2 switching: only enable it when every
++ * running GE port belongs to the same non-VLAN-filtering Linux bridge and
++ * all bridge ports are in forwarding state with compatible port flags.
++ * Multiple bridges, standalone/WAN ports, VLAN filtering, STP blocking and
++ * isolated/locked/etc. ports all stay on the CPU trap path.
++ */
++static void zx_sw_l2_work(struct work_struct *work)
++{
++	struct zx_eth *g = container_of(work, struct zx_eth, l2_work.work);
++	struct net_device *br = NULL;
++	u32 port_mask = 0, member = 0;
++	bool ok = true;
++	int i, ret;
++
++	rtnl_lock();
++	for (i = 0; i < ZX_ETH_PORTS; i++) {
++		struct zx_port_priv *priv = g->ports[i];
++		struct net_device *dev, *master;
++
++		if (!g->port_enabled[i] || !priv)
++			continue;
++		dev = priv->netdev;
++		if (!netif_running(dev) || !netif_carrier_ok(dev))
++			continue;
++		if (!netif_is_bridge_port(dev)) {
++			ok = false;
++			break;
++		}
++		master = netdev_master_upper_dev_get(dev);
++		if (!master || !netif_is_bridge_master(master) ||
++		    (br && master != br) || br_vlan_enabled(master) ||
++		    br_port_get_stp_state(dev) != BR_STATE_FORWARDING ||
++		    !zx_sw_port_flags_ok(dev)) {
++			ok = false;
++			break;
++		}
++		br = master;
++		port_mask |= BIT(i);
++	}
++	rtnl_unlock();
++
++	if (ok && hweight32(port_mask) >= 2)
++		member = zx_sw_vlan_member_mask(port_mask);
++
++	mutex_lock(&g->l2_lock);
++	if (!member) {
++		if (g->l2_enabled) {
++			zx_sw_wr(g, 0x230, ZX_SW_CPU_TRAP);
++			zx_sw_wr(g, ZX_SW_SBRG_LEARN, 0);
++			wmb();
++			zx_sw_set_egress(g, 0);
++			zx_sw_set_learn(g, 0);
++			zx_sw_flush_fdb(g);
++			wmb();
++			g->l2_enabled = false;
++			g->l2_ports = 0;
++		}
++		mutex_unlock(&g->l2_lock);
++		return;
++	}
++	if (g->l2_enabled && g->l2_ports == port_mask) {
++		mutex_unlock(&g->l2_lock);
++		return;
++	}
++
++	/* Stop hardware forwarding while the switch tables are rewritten. */
++	zx_sw_wr(g, 0x230, ZX_SW_CPU_TRAP);
++	zx_sw_wr(g, ZX_SW_SBRG_LEARN, 0);
++	wmb();
++	if (g->l2_mask != member) {
++		ret = zx_sw_vlan_set_members(g, member);
++		if (ret) {
++			dev_warn_ratelimited(g->dev,
++				"L2 switch VLAN table update failed: %d\n",
++				ret);
++			zx_sw_set_egress(g, 0);
++			zx_sw_set_learn(g, 0);
++			g->l2_mask = 0;
++			g->l2_ports = 0;
++			g->l2_enabled = false;
++			mutex_unlock(&g->l2_lock);
++			return;
++		}
++		g->l2_mask = member;
++	}
++	zx_sw_set_egress(g, port_mask);
++	zx_sw_set_learn(g, port_mask);
++	zx_sw_flush_fdb(g);
++	wmb();
++	zx_sw_wr(g, 0x230, 0);
++	wmb();
++	g->l2_ports = port_mask;
++	g->l2_enabled = true;
++	mutex_unlock(&g->l2_lock);
++}
++
++static void zx_sw_l2_schedule(struct zx_eth *g)
++{
++	schedule_delayed_work(&g->l2_work, msecs_to_jiffies(50));
++}
++
++static int zx_sw_l2_netdev_event(struct notifier_block *nb,
++				 unsigned long event, void *ptr)
++{
++	struct zx_eth *g = container_of(nb, struct zx_eth, l2_nb);
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
++
++	switch (event) {
++	case NETDEV_CHANGEUPPER:
++	case NETDEV_CHANGE:
++	case NETDEV_UP:
++	case NETDEV_DOWN:
++	case NETDEV_UNREGISTER:
++		break;
++	default:
++		return NOTIFY_DONE;
++	}
++	if (zx_sw_is_port(g, dev) || netif_is_bridge_master(dev))
++		zx_sw_l2_schedule(g);
++	return NOTIFY_DONE;
++}
++
++static int zx_sw_l2_switchdev_event(struct notifier_block *nb,
++				    unsigned long event, void *ptr)
++{
++	struct zx_eth *g = container_of(nb, struct zx_eth, l2_switchdev_nb);
++	struct net_device *dev;
++
++	if (event != SWITCHDEV_PORT_ATTR_SET)
++		return NOTIFY_DONE;
++	dev = switchdev_notifier_info_to_dev(ptr);
++	if (zx_sw_is_port(g, dev) || netif_is_bridge_master(dev))
++		zx_sw_l2_schedule(g);
++	return NOTIFY_DONE;
++}
++
++static void zx_sw_l2_setup(struct zx_eth *g)
++{
++	mutex_init(&g->l2_lock);
++	INIT_DELAYED_WORK(&g->l2_work, zx_sw_l2_work);
++	g->l2_nb.notifier_call = zx_sw_l2_netdev_event;
++	g->l2_switchdev_nb.notifier_call = zx_sw_l2_switchdev_event;
++}
++
++static void zx_sw_l2_start(struct zx_eth *g)
++{
++	int ret;
++
++	ret = register_netdevice_notifier(&g->l2_nb);
++	if (ret) {
++		dev_warn(g->dev,
++			 "L2 switch netdev notifications unavailable: %d\n",
++			 ret);
++		return;
++	}
++	g->l2_netdev_registered = true;
++
++	ret = register_switchdev_blocking_notifier(&g->l2_switchdev_nb);
++	if (ret)
++		dev_warn(g->dev,
++			 "L2 switch switchdev notifications unavailable: %d\n",
++			 ret);
++	else
++		g->l2_switchdev_registered = true;
++
++	zx_sw_l2_schedule(g);
++}
++
++static void zx_sw_l2_exit(struct zx_eth *g)
++{
++	if (g->l2_switchdev_registered) {
++		unregister_switchdev_blocking_notifier(&g->l2_switchdev_nb);
++		g->l2_switchdev_registered = false;
++	}
++	if (g->l2_netdev_registered) {
++		unregister_netdevice_notifier(&g->l2_nb);
++		g->l2_netdev_registered = false;
++	}
++	cancel_delayed_work_sync(&g->l2_work);
++	mutex_lock(&g->l2_lock);
++	zx_sw_wr(g, 0x230, ZX_SW_CPU_TRAP);
++	zx_sw_wr(g, ZX_SW_SBRG_LEARN, 0);
++	wmb();
++	zx_sw_set_egress(g, 0);
++	zx_sw_set_learn(g, 0);
++	zx_sw_flush_fdb(g);
++	wmb();
++	g->l2_enabled = false;
++	g->l2_ports = 0;
++	mutex_unlock(&g->l2_lock);
 +}
 +
 +static int zx_wait_pp_bit1(struct zx_eth *g, u32 off, int loops)
@@ -333,7 +702,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		zx_sw_wr(g, 0x28294 + (u32)port * 4 + 0x14, 1);
 +}
 +
-+static int zx_bmu_alloc_bp(struct zx_eth *g, u32 min_free)
++static int __zx_bmu_alloc_bp(struct zx_eth *g, u32 min_free)
 +{
 +	u32 avail, v;
 +	int i;
@@ -346,7 +715,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	for (i = 0; i < 2000; i++) {
 +		if (!(zx_pp_rd(g, 0x10014) & 1))
 +			break;
-+		usleep_range(1, 2);
++		udelay(1);
 +	}
 +	if (i == 2000)
 +		return -ETIMEDOUT;
@@ -356,6 +725,17 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	if (!(v & 0x80000000u))
 +		return -ENOSPC;
 +	return (int)(v & 0xffff);
++}
++
++static int zx_bmu_alloc_bp(struct zx_eth *g, u32 min_free)
++{
++	unsigned long flags;
++	int ret;
++
++	spin_lock_irqsave(&g->bmu_lock, flags);
++	ret = __zx_bmu_alloc_bp(g, min_free);
++	spin_unlock_irqrestore(&g->bmu_lock, flags);
++	return ret;
 +}
 +
 +static void zx_bmu_free_bp(struct zx_eth *g, u32 bp, u32 flag)
@@ -714,7 +1094,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	}
 +	mutex_unlock(&g->open_lock);
 +
-+	mod_delayed_work(system_wq, &g->phy_work, 0);
++	mod_delayed_work(system_percpu_wq, &g->phy_work, 0);
 +	return 0;
 +}
 +
@@ -869,7 +1249,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	}
 +
 +	if (any_running)
-+		queue_delayed_work(system_wq, &g->phy_work,
++		queue_delayed_work(system_percpu_wq, &g->phy_work,
 +				   msecs_to_jiffies(100));
 +}
 +
@@ -1030,15 +1410,17 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_wr(g, 0x18020, 0x40);
 +	zx_pp_wr(g, 0x18024, 0x40);
 +	zx_pp_wr(g, 0x1803c, 0x00400040);
-+	zx_pp_wr(g, 0x18050, (u32)g->rx_aux_phys);
++	zx_pp_wr(g, 0x18050, (u32)g->pon_tx_ring_phys);
 +	zx_pp_wr(g, 0x18060, (u32)g->tx_ring_phys);
 +
 +	memset(g->rx_ring, 0, 0x100000);
-+	memset(g->rx_aux, 0, 0x8000);
++	memset(g->pon_tx_ring, 0, 0x8000);
 +	memset(g->tx_ring, 0, 0x8000);
 +	memset(g->rxq_tail, 0, sizeof(g->rxq_tail));
 +	g->tx_prod = 0;
 +	g->tx_pending = 0;
++	g->pon_tx_prod = zx_pp_rd(g, 0x1805c) &
++				(ZX_ETH_TX_DESC_COUNT - 1);
 +	g->offload_tx_pending = 0;
 +	g->need_wake_lan = false;
 +	g->tx_queue_stopped = false;
@@ -1140,7 +1522,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_sw_wr(g, 0xc000, 0x20000031);
 +	zx_sw_wr(g, 0x4, 0xffffffff);
 +	zx_sw_wr(g, 0x48, 0);
-+	zx_sw_wr(g, 0x230, 0x800);
++	zx_sw_wr(g, 0x230, ZX_SW_CPU_TRAP);
 +	v = zx_sw_rd(g, 0x38034);
 +	zx_sw_wr(g, 0x38034, (v & 0x3u) | 4u);
 +	zx_sw_wr(g, 0x30020, 0);
@@ -1241,6 +1623,108 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	return zx_pp_cla_wait_ready(g);
 +}
 +
++#define ZX_PP_CLA_HASH_SLOTS		0x400
++#define ZX_PP_CLA_HASH_SPECIAL_SLOTS	8
++#define ZX_PP_CLA_HASH_MAX		0x407
++
++/*
++ * The CLA internal hash table is not a flat 1024-entry SRAM.  The vendor
++ * cla_set_hash_table() maps a virtual slot 0..0x3ff into one of eight
++ * physical sub-tables per bank (opcodes 2..5/0x14..0x17 for bank 0 and
++ * 0xa..0xd/0x18..0x1b for bank 1), plus a shared special-table window
++ * (opcode 0x12, slots 0..7 on bank 0 and 8..15 on bank 1).
++ */
++static int zx_pp_cla_hash_map(u32 idx, u8 bank, u32 *opc, u32 *slot)
++{
++	if (idx >= ZX_PP_CLA_HASH_SLOTS) {
++		if (idx > ZX_PP_CLA_HASH_MAX)
++			return -EINVAL;
++		*opc = 0x12;
++		*slot = (idx - ZX_PP_CLA_HASH_SLOTS) + (bank ? 8 : 0);
++		return 0;
++	}
++
++	if (!bank) {
++		if (idx < 0x100) {
++			*opc = 2;
++			*slot = idx;
++		} else if (idx < 0x200) {
++			*opc = 3;
++			*slot = idx - 0x100;
++		} else if (idx < 0x280) {
++			*opc = 4;
++			*slot = idx - 0x200;
++		} else if (idx < 0x300) {
++			*opc = 5;
++			*slot = idx - 0x280;
++		} else if (idx < 0x340) {
++			*opc = 0x14;
++			*slot = idx - 0x300;
++		} else if (idx < 0x380) {
++			*opc = 0x15;
++			*slot = idx - 0x340;
++		} else if (idx < 0x3c0) {
++			*opc = 0x16;
++			*slot = idx - 0x380;
++		} else {
++			*opc = 0x17;
++			*slot = idx - 0x3c0;
++		}
++	} else {
++		if (idx < 0x100) {
++			*opc = 0xa;
++			*slot = idx;
++		} else if (idx < 0x200) {
++			*opc = 0xb;
++			*slot = idx - 0x100;
++		} else if (idx < 0x280) {
++			*opc = 0xc;
++			*slot = idx - 0x200;
++		} else if (idx < 0x300) {
++			*opc = 0xd;
++			*slot = idx - 0x280;
++		} else if (idx < 0x340) {
++			*opc = 0x18;
++			*slot = idx - 0x300;
++		} else if (idx < 0x380) {
++			*opc = 0x19;
++			*slot = idx - 0x340;
++		} else if (idx < 0x3c0) {
++			*opc = 0x1a;
++			*slot = idx - 0x380;
++		} else {
++			*opc = 0x1b;
++			*slot = idx - 0x3c0;
++		}
++	}
++	return 0;
++}
++
++static int zx_pp_cla_hash_write(struct zx_eth *g, u8 bank, u32 idx,
++				const u32 *data, int nwords)
++{
++	u32 opc, slot;
++	int ret;
++
++	ret = zx_pp_cla_hash_map(idx, bank, &opc, &slot);
++	if (ret)
++		return ret;
++	return zx_pp_cla_write_words(g, opc, slot, data, nwords);
++}
++
++static int zx_pp_cla_hash_read(struct zx_eth *g, u8 bank, u32 idx,
++			       u32 *data, int nwords)
++{
++	u32 opc, slot;
++	int ret;
++
++	ret = zx_pp_cla_hash_map(idx, bank, &opc, &slot);
++	if (ret)
++		return ret;
++	/* bit 27 is the read flag in the CLA indirect command register */
++	return zx_pp_cla_read_words(g, opc | 0x40, slot, data, nwords);
++}
++
 +static int zx_pp_opc_wait_ready(struct zx_eth *g, int sel)
 +{
 +	u32 off = sel ? 0x28018 : 0x20018;
@@ -1328,8 +1812,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 i;
 +	int j, ret;
 +
-+	for (i = 0; i < 0x400; i++) {
-+		ret = zx_pp_cla_write_words(g, 2, i, zero18, 18);
++	for (i = 0; i < ZX_PP_CLA_HASH_SLOTS; i++) {
++		ret = zx_pp_cla_hash_write(g, 0, i, zero18, 18);
 +		if (ret)
 +			return ret;
 +		ret = zx_pp_cla_write_words(g, 29, i, zero18, 1);
@@ -1925,7 +2409,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 zero[18] = {0};
 +	u32 z1[2] = {0};
 +
-+	zx_pp_cla_write(o->g, 2, f->hash, zero, 18);
++	zx_pp_cla_hash_write(o->g, f->bank, f->hash, zero, 18);
 +	zx_pp_cla_write(o->g, 0x1c, f->hash + 1, z1, 2);
 +	zx_pp_cla_write(o->g, 0x1d + f->bank, f->hash, zero, 1);
 +	if (f->nh_idx < ZX_PP_OFFLOAD_NH_SLOTS)
@@ -2172,7 +2656,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		if (!ret)
 +			ret = zx_pp_cla_write(o->g, 0x1d, hash, z, 1);
 +		if (!ret)
-+			ret = zx_pp_cla_write(o->g, 2, hash, d, 18);
++			ret = zx_pp_cla_hash_write(o->g, f->bank, hash, d, 18);
 +	}
 +	if (ret) {
 +		clear_bit(hash, o->hash_bitmap);
@@ -2330,6 +2814,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	seq_printf(m, "enabled=%d hw_cla_active=%d flows=%u dn=%u added=%llu deleted=%llu failed=%llu\n",
 +		   o->enabled, o->hw_cla_active, o->flows_active, o->dn_flows,
 +		   o->added, o->deleted, o->failed);
++	seq_printf(m, "hash_slots=%u/%u (bank0 sub-tables opc 2..5,14..17; special opc 18)\n",
++		   bitmap_weight(o->hash_bitmap, ZX_PP_CLA_HASH_SLOTS),
++		   ZX_PP_CLA_HASH_SLOTS);
 +	seq_printf(m, "saved: 4048=%08x 4050=%08x 4088=%08x 408c=%08x 4174=%08x\n",
 +		   o->saved4048, o->saved4050, o->saved4088, o->saved408c,
 +		   o->saved4174);
@@ -2346,7 +2833,14 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +			   f->sel_idx, f->rule, f->nh_idx, f->egress_idx,
 +			   f->rx_mac1, f->rx_mac2);
 +		memset(d, 0, sizeof(d));
-+		if (!zx_pp_cla_read_words(o->g, 0x5c, f->hash, d, 18)) {
++		{
++			u32 opc, slot;
++
++			if (!zx_pp_cla_hash_map(f->hash, f->bank, &opc, &slot))
++				seq_printf(m, "  loc: bank=%u opc=0x%x slot=%u\n",
++					   f->bank, opc, slot);
++		}
++		if (!zx_pp_cla_hash_read(o->g, f->bank, f->hash, d, 18)) {
 +			seq_puts(m, "  cla:");
 +			for (j = 0; j < 18; j++)
 +				seq_printf(m, " %08x", d[j]);
@@ -2444,8 +2938,10 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	INIT_DELAYED_WORK(&g->phy_work, zx_phy_poll_work);
 +	timer_setup(&g->tx_timer, zx_tx_timer_fn, 0);
 +	spin_lock_init(&g->tx_lock);
++	spin_lock_init(&g->pon_tx_lock);
 +	spin_lock_init(&g->bmu_lock);
 +	mutex_init(&g->open_lock);
++	zx_sw_l2_setup(g);
 +
 +	r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pp");
 +	if (!r)
@@ -2523,8 +3019,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +	g->rx_ring = g->rings_va;
 +	g->rx_ring_phys = g->rings_phys;
-+	g->rx_aux = (char *)g->rings_va + 0x100000;
-+	g->rx_aux_phys = g->rings_phys + 0x100000;
++	g->pon_tx_ring = (char *)g->rings_va + 0x100000;
++	g->pon_tx_ring_phys = g->rings_phys + 0x100000;
 +	g->tx_ring = (char *)g->rings_va + 0x108000;
 +	g->tx_ring_phys = g->rings_phys + 0x108000;
 +	g->tbl1 = (char *)g->rings_va + 0x110000;
@@ -2637,6 +3133,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		g->ports[i] = priv;
 +	}
 +
++	rcu_assign_pointer(zx_eth_global, g);
++	zx_sw_l2_start(g);
 +	dev_info(dev,
 +		 "ZX279131 PP/SW Ethernet registered (lan1..lan4, pool=%pa, bmu_en=%u)\n",
 +		 &g->pool_phys, zx_pp_rd(g, 0x10000) & 1);
@@ -2650,6 +3148,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +			g->ports[i] = NULL;
 +		}
 +	}
++	zx_sw_l2_exit(g);
 +	zx_pp_offload_exit(g);
 +	return ret;
 +}
@@ -2659,8 +3158,11 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	struct zx_eth *g = platform_get_drvdata(pdev);
 +	int i;
 +
++	rcu_assign_pointer(zx_eth_global, NULL);
++	synchronize_rcu();
 +	cancel_delayed_work_sync(&g->phy_work);
 +	timer_delete_sync(&g->tx_timer);
++	zx_sw_l2_exit(g);
 +	for (i = 0; i < ZX_ETH_PORTS; i++) {
 +		if (g->ports[i]) {
 +			unregister_netdev(g->ports[i]->netdev);
@@ -2674,6 +3176,140 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		free_netdev(g->dummy);
 +	}
 +}
++
++int zx279131_eth_pon_tx_omci(const u8 *frame, u32 len, u16 gemid)
++{
++	struct zx_tx_desc *d;
++	struct zx_eth *g;
++	dma_addr_t phys;
++	unsigned long flags;
++	u32 idx, maxlen;
++	int bp, ret = 0;
++
++	if (!frame || len < 44 || len > 80)
++		return -EINVAL;
++
++	rcu_read_lock();
++	g = rcu_dereference(zx_eth_global);
++	if (!g) {
++		rcu_read_unlock();
++		return -ENODEV;
++	}
++
++	bp = zx_bmu_alloc_bp(g, ZX_ETH_TX_MIN_FREE);
++	if (bp < 0) {
++		ret = bp;
++		goto out;
++	}
++	if (bp > 0x2fff) {
++		zx_bmu_free_bp(g, (u32)bp, 0);
++		ret = -EIO;
++		goto out;
++	}
++	idx = (u32)bp;
++	memcpy((char *)g->pool_va + ((phys_addr_t)idx << 11) + 0x10,
++	       frame, len);
++	maxlen = max_t(u32, len, 48);
++	if (len < maxlen)
++		memset((char *)g->pool_va + ((phys_addr_t)idx << 11) + 0x10 + len,
++		       0, maxlen - len);
++
++	phys = g->pool_phys + ((phys_addr_t)idx << 11);
++	dma_sync_single_for_device(g->dev, phys, ALIGN(maxlen + 0x10, 64),
++				   DMA_TO_DEVICE);
++
++	spin_lock_irqsave(&g->pon_tx_lock, flags);
++	d = (struct zx_tx_desc *)((char *)g->pon_tx_ring +
++				  (g->pon_tx_prod & (ZX_ETH_TX_DESC_COUNT - 1)) *
++				  ZX_ETH_TX_DESC_SIZE);
++	d->dw0 = 0x01c0000000008000ULL;
++	d->bp = (idx << 16) | (gemid & 0xffff);
++	d->ctrl = 0x20002023u | ((len & 0x7fff) << 15);
++	d->dw2 = 0;
++	d->dw3 = 4;
++	g->pon_tx_prod++;
++	dsb(st);
++	zx_pp_wr(g, 0x18054, 1);
++	spin_unlock_irqrestore(&g->pon_tx_lock, flags);
++out:
++	rcu_read_unlock();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(zx279131_eth_pon_tx_omci);
++
++int zx279131_eth_pon_tx_gem(struct sk_buff *skb, u16 gemid, u8 tcont_slot,
++			    u8 prio)
++{
++	struct zx_tx_desc *d;
++	struct zx_eth *g;
++	dma_addr_t phys;
++	unsigned long flags;
++	u32 len, maxlen, w1;
++	u8 *buf;
++	int bp, ret = 0;
++
++	if (!skb)
++		return -EINVAL;
++	len = skb->len;
++	if (len < 14 || len > ZX_ETH_MAX_FRAME)
++		return -EINVAL;
++
++	rcu_read_lock();
++	g = rcu_dereference(zx_eth_global);
++	if (!g) {
++		rcu_read_unlock();
++		return -ENODEV;
++	}
++
++	bp = zx_bmu_alloc_bp(g, ZX_ETH_TX_MIN_FREE);
++	if (bp < 0) {
++		ret = bp;
++		goto out;
++	}
++	if (bp > 0x2fff) {
++		zx_bmu_free_bp(g, (u32)bp, 0);
++		ret = -EIO;
++		goto out;
++	}
++	buf = (u8 *)g->pool_va + ((phys_addr_t)bp << 11) + 0x10;
++	if (skb_copy_bits(skb, 0, buf, len) < 0) {
++		zx_bmu_free_bp(g, (u32)bp, 0);
++		ret = -EFAULT;
++		goto out;
++	}
++	maxlen = max_t(u32, len, 64);
++	if (len < maxlen)
++		memset(buf + len, 0, maxlen - len);
++
++	phys = g->pool_phys + ((phys_addr_t)bp << 11);
++	dma_sync_single_for_device(g->dev, phys, ALIGN(maxlen + 0x10, 64),
++				   DMA_TO_DEVICE);
++
++	w1 = ((((u32)tcont_slot & 0xffu) << 3) | ((u32)prio & 7u)) & 0xffu;
++	w1 <<= 22;
++	if (is_broadcast_ether_addr(buf))
++		w1 |= 0x40000000u;
++	else if (buf[0] & 1)
++		w1 |= 0x80000000u;
++
++	spin_lock_irqsave(&g->pon_tx_lock, flags);
++	d = (struct zx_tx_desc *)((char *)g->pon_tx_ring +
++				  (g->pon_tx_prod & (ZX_ETH_TX_DESC_COUNT - 1)) *
++				  ZX_ETH_TX_DESC_SIZE);
++	d->dw0 = 0x00008000ULL | ((u64)w1 << 32);
++	d->bp = ((u32)bp << 16) | (gemid & 0xffff);
++	d->ctrl = ((len & 0x7fff) << 15) | 0x20002021u;
++	d->dw2 = 0;
++	d->dw3 = 4;
++	g->pon_tx_prod++;
++	dsb(st);
++	zx_pp_wr(g, 0x18054, 1);
++	spin_unlock_irqrestore(&g->pon_tx_lock, flags);
++out:
++	rcu_read_unlock();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(zx279131_eth_pon_tx_gem);
 +
 +int zx279131_eth_register_pon_rx(zx279131_pon_rx_fn fn, void *ctx)
 +{

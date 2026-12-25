@@ -1,0 +1,65 @@
+From 8968a7abbaa7003a08752e957be2410824c192dd Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:56:49 +0800
+Subject: [PATCH] zte: zx279051: train 2.5G again when the PHY asks for it
+
+At 2.5G the stock phy_zxic_051_phy_uni_check() reads register 0x8043 of
+MMD 3 with every poll. When bit 0 is set it powers the copper side down,
+and the link-down path powers it up again. The driver kept such a link.
+
+Do the same through the link-down path the driver already has. As in the
+stock firmware the check is skipped during the software 2.5G training.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../patches-7.3/260-net-phy-zx279051.patch    | 20 ++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/target/linux/zte/patches-7.3/260-net-phy-zx279051.patch b/target/linux/zte/patches-7.3/260-net-phy-zx279051.patch
+index 9c2cece3e7..0d8a302d27 100644
+--- a/target/linux/zte/patches-7.3/260-net-phy-zx279051.patch
++++ b/target/linux/zte/patches-7.3/260-net-phy-zx279051.patch
+@@ -162,7 +162,7 @@ Subject: [PATCH] net: phy: add ZX279051 PHY support
+ +#endif /* __ZX279051_FULLMASK_H */
+ --- /dev/null
+ +++ b/drivers/net/phy/zx279051.c
+-@@ -0,0 +1,1303 @@
++@@ -0,0 +1,1321 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+ +
+ +#include <linux/bitfield.h>
+@@ -181,6 +181,8 @@ Subject: [PATCH] net: phy: add ZX279051 PHY support
+ +#define ZX279051_GE_STATUS	26
+ +#define ZX279051_GE_LINK		BIT(6)
+ +#define ZX279051_GE_SPEED	GENMASK(9, 7)
+++#define ZX279051_PCS_RETRAIN_REG	0x8043
+++#define ZX279051_PCS_RETRAIN		BIT(0)
+ +
+ +#define ZX279051_TEMP_STATUS_REG	0xb626
+ +#define ZX279051_TEMP_VALID		5
+@@ -1402,6 +1404,22 @@ Subject: [PATCH] net: phy: add ZX279051 PHY support
+ +			return ret;
+ +	}
+ +	priv->nbaset_settling = false;
+++
+++	/*
+++	 * OEM plat_132.ko:phy_zxic_051_phy_uni_check() powers the line side
+++	 * down when this bit is set at 2.5G, for a new training. The host side
+++	 * is up here, so link_lost() does it and the next poll powers it up.
+++	 */
+++	if (speed_code == 6) {
+++		ret = mdiobus_c45_read(phydev->mdio.bus, phydev->mdio.addr,
+++				       MDIO_MMD_PCS, ZX279051_PCS_RETRAIN_REG);
+++		if (ret >= 0 && ret != 0xffff && (ret & ZX279051_PCS_RETRAIN)) {
+++			phydev_warn(phydev, "2.5G link needs a new training\n");
+++			phydev->link = 0;
+++			phydev->autoneg_complete = 0;
+++			return zx279051_link_lost(phydev);
+++		}
+++	}
+ +	phydev->interface = interface;
+ +
+ +	switch (speed_code) {
+-- 
+2.53.0.windows.2
+

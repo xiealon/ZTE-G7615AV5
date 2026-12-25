@@ -3076,7 +3076,7 @@ Subject: [PATCH] net: zte: add the SR1010 RTL8372N switch driver
 +	zx279133_lan_nppt_write(priv, xmac + ZX279133_XMAC_TX_CTRL,
 +				0x00010000);
 +	zx279133_lan_nppt_write(priv, xmac + ZX279133_XMAC_RX_CTRL,
-+				0x3e800086 | ZX279133_XMAC_RX_IPC);
++				0x3e8000c6 | ZX279133_XMAC_RX_IPC);
 +	zx279133_lan_nppt_write(priv, xmac + ZX279133_XMAC_FRAME_CFG,
 +				0x80000001);
 +	zx279133_lan_nppt_write(priv, xmac + ZX279133_XMAC_MODE_CFG,

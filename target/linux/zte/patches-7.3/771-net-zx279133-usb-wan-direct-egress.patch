@@ -31,11 +31,9 @@ reserved for USB WAN.
 
 Signed-off-by: ZWRT Engineering <dev@zwrt.local>
 ---
-diff --git a/drivers/net/ethernet/zte/zx279133-idm.c b/drivers/net/ethernet/zte/zx279133-idm.c
-index d2661c1..3913ddb 100644
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -1930,8 +1930,12 @@ deliver_skb:
+@@ -1942,8 +1942,12 @@ static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
  				if ((meta3_wifi & ZX279133_PPU_META3_WIFI_MASK) ==
  				    ZX279133_PPU_META3_WIFI_MAGIC &&
  				    (meta3_wifi & 0x3fU) == source_port) {
@@ -50,7 +48,7 @@ index d2661c1..3913ddb 100644
  					goto release_desc;
  				}
  
-@@ -1952,8 +1956,13 @@ deliver_skb:
+@@ -1964,8 +1968,13 @@ static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
  					    dst_port > ZX279133_WIFI_VPORT_MAX)
  						dst_port = source_port;
  					atomic64_inc(&eth->wifi_trap64_tx_packets);
@@ -66,7 +64,7 @@ index d2661c1..3913ddb 100644
  					goto release_desc;
  				}
  
-@@ -2060,7 +2069,7 @@ deliver_skb:
+@@ -2073,7 +2082,7 @@ static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
  
  				rx_ndev = rcu_dereference_bh(eth->usb.usb_ndev);
  				if (!rx_ndev || !netif_running(rx_ndev) ||
@@ -75,7 +73,7 @@ index d2661c1..3913ddb 100644
  					dev_kfree_skb_any(skb);
  					goto release_desc;
  				}
-@@ -3714,7 +3723,7 @@ int zx279133_idm_wifi_xmit_ppu(struct zx279133_eth *eth, struct sk_buff *skb,
+@@ -3778,7 +3787,7 @@ int zx279133_idm_wifi_xmit_ppu(struct zx279133_eth *eth, struct sk_buff *skb,
  	desc->metadata[1] = cpu_to_le32(ZX279133_IDM_TX_META1_WIFI_UP |
  					((u32)(vport & 0x3fU) << 16));
  	if (vport == ZX279133_USB_WAN_VPORT &&
@@ -84,11 +82,9 @@ index d2661c1..3913ddb 100644
  		desc->metadata[4] = cpu_to_le32(ZX279133_IDM_TX_META4_USB_DN |
  						((u32)vport << 16));
  	else
-diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
-index 9678c9e..3c49acc 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -1159,7 +1159,7 @@ void zx279133_program_spa_uc_macs(struct zx279133_eth *eth)
+@@ -1160,7 +1160,7 @@ void zx279133_program_spa_uc_macs(struct zx279133_eth *eth)
  		 * by unused slave random MACs on 5-port + multi-VLAN setups.
  		 * Tier 3: Remaining spare slots for enslaved port MACs.
  		 */
@@ -97,7 +93,7 @@ index 9678c9e..3c49acc 100644
  			struct net_device *usb = rcu_access_pointer(eth->usb.usb_ndev);
  
  			zx279133_spa_add_dev_macs(usb, addrs, &n, max_slots,
-@@ -11639,7 +11639,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
+@@ -12177,7 +12177,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  	unsigned int slot;
  	int ret;
  
@@ -110,8 +106,6 @@ index 9678c9e..3c49acc 100644
  		return 0;
  	if (get_unaligned_be64(fw->data + 16 + 1936 * 8) !=
  	    ZX279133_PPU_PC1936_ORIG ||
-diff --git a/drivers/net/ethernet/zte/zx279133-offload-api.c b/drivers/net/ethernet/zte/zx279133-offload-api.c
-index d6babe8..abfd896 100644
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
 @@ -768,7 +768,7 @@ bool zte_nppt_is_vport_dev(struct zte_nppt *np, struct net_device *dev)
@@ -141,7 +135,7 @@ index d6babe8..abfd896 100644
  			usb_port != 0U && netif_running(usb_dev) &&
  			!netif_is_bridge_port(usb_dev) &&
  			!netif_is_bridge_port(dev);
-@@ -4343,7 +4345,7 @@ static int zx279133_wan_set_single_dev(struct zx279133_eth *eth,
+@@ -4371,7 +4373,7 @@ static int zx279133_wan_set_single_dev(struct zx279133_eth *eth,
  		if (ndev) {
  			bool is_usb = zx279133_usb_dev_owned(eth, ndev) ||
  				      (zx279133_usb_is_candidate_dev(ndev) &&
@@ -150,7 +144,7 @@ index d6babe8..abfd896 100644
  			bool bridged = netif_is_bridge_port(ndev);
  
  			dev_put(ndev);
-@@ -4426,7 +4428,7 @@ int zte_nppt_sync_wan_ports(struct zte_nppt *np,
+@@ -4454,7 +4456,7 @@ int zte_nppt_sync_wan_ports(struct zte_nppt *np,
  				if (ndev) {
  					bool usb = zx279133_usb_dev_owned(eth, ndev) ||
  						   (zx279133_usb_is_candidate_dev(ndev) &&
@@ -159,7 +153,7 @@ index d6babe8..abfd896 100644
  					bool bridged = netif_is_bridge_port(ndev);
  
  					dev_put(ndev);
-@@ -5057,7 +5059,7 @@ static ssize_t wan_ports_store(struct device *dev,
+@@ -5085,7 +5087,7 @@ static ssize_t wan_ports_store(struct device *dev,
  
  		if (zx279133_usb_dev_owned(eth, ndev) ||
  		    (zx279133_usb_is_candidate_dev(ndev) &&
@@ -168,11 +162,9 @@ index d6babe8..abfd896 100644
  			bool bridged = netif_is_bridge_port(ndev);
  
  			dev_put(ndev);
-diff --git a/drivers/net/ethernet/zte/zx279133-qos.c b/drivers/net/ethernet/zte/zx279133-qos.c
-index a55d63f..2b3e739 100644
 --- a/drivers/net/ethernet/zte/zx279133-qos.c
 +++ b/drivers/net/ethernet/zte/zx279133-qos.c
-@@ -1616,7 +1616,7 @@ int zx279133_qos_sample_telemetry(struct zx279133_eth *eth,
+@@ -1739,7 +1739,7 @@ int zx279133_qos_sample_telemetry(struct zx279133_eth *eth,
  		if (eth->has_pon_port && pon)
  			ul_bytes += zx279133_qos_dev_tx_bytes(pon);
  	}
@@ -181,8 +173,6 @@ index a55d63f..2b3e739 100644
  		struct net_device *usb_dev;
  
  		rcu_read_lock();
-diff --git a/drivers/net/ethernet/zte/zx279133-usb.c b/drivers/net/ethernet/zte/zx279133-usb.c
-index fcccb22..3c3b872 100644
 --- a/drivers/net/ethernet/zte/zx279133-usb.c
 +++ b/drivers/net/ethernet/zte/zx279133-usb.c
 @@ -31,6 +31,93 @@
@@ -490,8 +480,6 @@ index fcccb22..3c3b872 100644
  #ifdef CONFIG_DEBUG_FS
  	eth->usb.debugfs = debugfs_create_file("zx279133-usb", 0400, NULL, eth,
  					       &zx279133_usb_debugfs_fops);
-diff --git a/drivers/net/ethernet/zte/zx279133-usb.h b/drivers/net/ethernet/zte/zx279133-usb.h
-index fb77bbe..24b92a6 100644
 --- a/drivers/net/ethernet/zte/zx279133-usb.h
 +++ b/drivers/net/ethernet/zte/zx279133-usb.h
 @@ -47,6 +47,12 @@ struct zx279133_usb_state {
@@ -528,11 +516,9 @@ index fb77bbe..24b92a6 100644
  int zx279133_usb_smac0_loopback_enable_locked(struct zx279133_eth *eth);
  void zx279133_usb_smac0_loopback_disable_locked(struct zx279133_eth *eth);
  void zx279133_usb_idm_egress_xmit(struct zx279133_eth *eth,
-diff --git a/drivers/net/ethernet/zte/zx279133-wifi.c b/drivers/net/ethernet/zte/zx279133-wifi.c
-index 9500b1c..1877677 100644
 --- a/drivers/net/ethernet/zte/zx279133-wifi.c
 +++ b/drivers/net/ethernet/zte/zx279133-wifi.c
-@@ -570,7 +570,7 @@ static bool zx279133_wifi_offload_rx_cb(struct sk_buff *skb)
+@@ -986,7 +986,7 @@ static bool zx279133_wifi_offload_rx_cb(struct sk_buff *skb)
  	if (READ_ONCE(slot->is_usb)) {
  		if (!netif_running(skb->dev) ||
  		    netif_is_bridge_port(skb->dev) ||

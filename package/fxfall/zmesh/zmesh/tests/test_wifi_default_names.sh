@@ -99,8 +99,8 @@ zmesh() {
 
 # Unbound slave with the controller's Wi-Fi, as the unbind leaves it
 mesh_wl() {
-	radio radio0 2g; ap radio0 Mesh-Test sae-mixed meshkey123
-	radio radio1 5g; ap radio1 Mesh-Test_5G sae-mixed meshkey123
+	radio radio0 2g; ap radio0 Mesh-Test sae-mixed meshkey123 "\toption macfilter 'deny'\n\tlist maclist '10:00:00:00:00:01'\n\toption zmesh_acl '2-1-0'\n"
+	radio radio1 5g; ap radio1 Mesh-Test_5G sae-mixed meshkey123 "\toption macfilter 'deny'\n\toption zmesh_acl '2-1-0'\n\toption zmesh_acl_macfilter 'allow'\n"
 	printf "config wifi-iface 'zmesh_guest_radio0'\n\toption device 'radio0'\n\toption network 'lan'\n\toption mode 'ap'\n\toption ssid 'Guest-Test'\n\toption encryption 'psk2'\n\toption key 'guestkey12'\n\n"
 	printf "config wifi-iface 'iot_ap'\n\toption device 'radio0'\n\toption network 'iot'\n\toption mode 'ap'\n\toption ssid 'Other-Net'\n\toption encryption 'psk2'\n\toption key 'otherkey12'\n\n"
 }
@@ -119,6 +119,11 @@ check A "2G encryption" "$(opt "$w" default_radio0 encryption)" sae-mixed
 check A "2G key" "$(opt "$w" default_radio0 key)" meshkey123
 check A "5G encryption" "$(opt "$w" default_radio1 encryption)" sae-mixed
 check A "5G key" "$(opt "$w" default_radio1 key)" meshkey123
+acl_gone() {
+	check "$1" "MAC list of the mesh gone" "$(opt "$2" default_radio0 macfilter) $(grep -c "maclist\|zmesh_acl" "$2" || true)" "<unset> 0"
+	check "$1" "own MAC filter back" "$(opt "$2" default_radio1 macfilter)" allow
+}
+acl_gone A "$w"
 check A "guest AP untouched" "$(opt "$w" zmesh_guest_radio0 ssid)" Guest-Test
 check A "non-LAN AP untouched" "$(opt "$w" iot_ap ssid)" Other-Net
 check A "profile ssid" "$(opt "$z" global ssid)" ZWRT-2G
@@ -138,6 +143,12 @@ check A2 "5G ssid after controller sync" "$(opt "$w" default_radio1 ssid)" ZWRT-
 check A2 "2G key after controller sync" "$(opt "$w" default_radio0 key)" meshkey123
 check A2 "5G encryption after controller sync" "$(opt "$w" default_radio1 encryption)" sae-mixed
 check_no_open A2 "$w"
+
+# A6: the same unit as a controller without that
+mesh_wl > "$T/wl.in"
+setup "$T/wl.in" "$T/zm.in"
+ucode_run A6 "$SYNC" --no-reload
+acl_gone A6 "$T/wl.A6"
 
 # A3: running it again changes nothing
 cp "$T/wl.A" "$T/wl.in"; cp "$T/zm.A" "$T/zm.in"

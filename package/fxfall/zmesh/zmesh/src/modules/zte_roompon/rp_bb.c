@@ -110,7 +110,7 @@ void rp_args_parse(const struct rp_policy *pol, int n, json_object **tb, json_ob
 			ok = json_object_is_type(v, json_type_object);
 			break;
 		case RP_T_BOOL:
-			/* ubus took JSON true/false; 0/1 as well here */
+			/* JSON true/false, or 0/1 */
 			ok = json_object_is_type(v, json_type_boolean) ||
 			     json_object_is_type(v, json_type_int);
 			break;

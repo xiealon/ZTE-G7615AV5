@@ -218,6 +218,12 @@ static void test_cfg_and_decide(void)
 	o.auth = "loid";
 	assert(!fttr_loid_parse_cfg(&cfg, &o) && !cfg.loid_invalid);
 
+	/* A stored password that is too long matters in loid_pw mode only */
+	o.password = "0123456789abcdef";
+	assert(!fttr_loid_parse_cfg(&cfg, &o) && !cfg.loid_pw_set);
+	o.auth = "loid_pw";
+	assert(fttr_loid_parse_cfg(&cfg, &o) && cfg.loid_invalid);
+
 	/* accept_any takes anything, an empty LOID setting included */
 	o.auth = "accept_any";
 	o.loid = "";

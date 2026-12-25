@@ -9,8 +9,8 @@
  * Flash layout: 128 MiB SPI-NAND partitioned as mtd0 Whole flash, mtd1
  * Bootloader, mtd2 tag, mtd3 wifi, mtd4 usercfg, mtd5 defcfg, mtd6 kernel1,
  * mtd7 rootfs, mtd8 kernel2, mtd9 openwrt, mtd10 rootfs_data, mtd11 slot_c,
- * mtd12 slot_b and mtd13 vendor_header.  Bootloader, calibration, kernel1
- * and the tail recovery slots are read-only; see
+ * mtd12 slot_b, mtd13 vendor_header and mtd14 bwmeta.  Bootloader, calibration,
+ * kernel1 and the tail recovery/metadata slots are read-only; see
  * docs/flashing/ttl-flash-zxhn-z500.md.
  */
 
@@ -170,7 +170,7 @@
 
 			partition@7e00000 {
 				label = "slot_c";
-				reg = <0x7e00000 0x0100000>;
+				reg = <0x7e00000 0x00e0000>;
 				read-only;
 			};
 
@@ -190,12 +190,25 @@
 				label = "vendor_header";
 				reg = <0x33e0000 0x0020000>;
 			};
+
+			/*
+			 * Bootweb metadata block (128 KiB at 0x7ee0000..0x7f00000),
+			 * appended after vendor_header to preserve mtd0..mtd13
+			 * indices. Read-only to Linux so bootweb slot_c and its
+			 * BWMETA block can never be erased together.
+			 */
+			partition@7ee0000 {
+				label = "bwmeta";
+				reg = <0x7ee0000 0x0020000>;
+				read-only;
+			};
 		};
 	};
 };
 
 &pcie0 {
 	status = "okay";
+	reset-gpios = <&gpio3 5 GPIO_ACTIVE_LOW>;
 
 	pcie@0,0 {
 		device_type = "pci";
@@ -220,6 +233,7 @@
 
 &pcie1 {
 	status = "okay";
+	reset-gpios = <&gpio3 7 GPIO_ACTIVE_LOW>;
 
 	pcie@0,0 {
 		device_type = "pci";

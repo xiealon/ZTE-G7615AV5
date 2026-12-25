@@ -36,7 +36,7 @@ ZX279133/NPPT dependencies, and provide the shared zx279131_pon.h API.
 +obj-$(CONFIG_ZTE_ZX279131_PON) += zx279131-pon.o
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131_pon.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,47 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _ZTE_ZX279131_PON_H
 +#define _ZTE_ZX279131_PON_H
@@ -54,8 +54,22 @@ ZX279133/NPPT dependencies, and provide the shared zx279131_pon.h API.
 +
 +#if IS_REACHABLE(CONFIG_ZTE_ZX279131_ETH)
 +int zx279131_eth_register_pon_rx(zx279131_pon_rx_fn fn, void *ctx);
++int zx279131_eth_pon_tx_omci(const u8 *frame, u32 len, u16 gemid);
++int zx279131_eth_pon_tx_gem(struct sk_buff *skb, u16 gemid, u8 tcont_slot,
++			    u8 prio);
 +#else
 +static inline int zx279131_eth_register_pon_rx(zx279131_pon_rx_fn fn, void *ctx)
++{
++	return -ENODEV;
++}
++
++static inline int zx279131_eth_pon_tx_omci(const u8 *frame, u32 len, u16 gemid)
++{
++	return -ENODEV;
++}
++
++static inline int zx279131_eth_pon_tx_gem(struct sk_buff *skb, u16 gemid,
++					  u8 tcont_slot, u8 prio)
 +{
 +	return -ENODEV;
 +}

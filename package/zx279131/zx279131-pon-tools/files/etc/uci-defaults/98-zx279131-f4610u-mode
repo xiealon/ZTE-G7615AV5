@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# The F4610U is a 10G-EPON ONU; the generic target default is XG-PON.
+# Preserve an explicit non-default selection, but move first-boot configs
+# from the target default to 10G-EPON Asym (use Sym in the Web UI if the
+# OLT is symmetric).
+
+model=$(cat /tmp/sysinfo/model 2>/dev/null)
+case "$model" in
+	*F4610U*)
+		mode=$(uci -q get pon.main.mode 2>/dev/null)
+		if [ -z "$mode" ] || [ "$mode" = "xgpon" ]; then
+			uci -q set pon.main.mode='10gepon_asym'
+			uci -q commit pon
+			logger -t zx279131-pon "F4610U default PON mode set to 10gepon_asym"
+		fi
+		;;
+esac
+exit 0

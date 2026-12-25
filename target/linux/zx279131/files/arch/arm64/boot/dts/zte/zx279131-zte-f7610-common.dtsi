@@ -35,9 +35,13 @@
 		#size-cells = <2>;
 		ranges;
 
+		/*
+		 * Keep the PP pool in the linear map: the Ethernet driver
+		 * accesses it through the DMA API, which cannot sync a
+		 * no-map region.
+		 */
 		pp_pool: pp-pool@9cc00000 {
 			reg = <0x0 0x9cc00000 0x0 0x01900000>;
-			no-map;
 		};
 
 		pp_rings: pp-rings@9e500000 {
@@ -60,18 +64,21 @@
 			color = <LED_COLOR_ID_GREEN>;
 			function = "pon";
 			gpios = <&gpio4 11 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon0-registration";
 		};
 
 		led_los: led-los {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_FAULT;
 			gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon0-los";
 		};
 
 		led_wan: led-wan {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WAN;
 			gpios = <&gpio3 3 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon0-online";
 		};
 
 		led_wlan: led-wlan {
@@ -109,21 +116,21 @@
 		compatible = "gpio-keys-polled";
 		poll-interval = <20>;
 
-		reset {
+		reset_button: reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&gpio2 12 GPIO_ACTIVE_LOW>;
 			debounce-interval = <60>;
 		};
 
-		wlan {
+		wlan_button: wlan {
 			label = "wlan";
 			linux,code = <KEY_RFKILL>;
 			gpios = <&gpio2 8 GPIO_ACTIVE_LOW>;
 			debounce-interval = <60>;
 		};
 
-		lights-toggle {
+		lights_button: lights-toggle {
 			label = "lights_toggle";
 			linux,code = <KEY_LIGHTS_TOGGLE>;
 			gpios = <&gpio2 10 GPIO_ACTIVE_LOW>;

@@ -294,7 +294,7 @@ static_assert boundary locking:
  #include <linux/bitfield.h>
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1619,7 +1619,28 @@
+@@ -1627,7 +1627,28 @@
  			eth->primary_hw_port = 6;
  		}
  	}
@@ -4874,7 +4874,7 @@ static_assert boundary locking:
  	}
  
  	if (!ret)
-@@ -6898,301 +7051,117 @@
+@@ -6968,301 +7121,117 @@
  #define ZX279133_PPU_PC607_BLK_PC	604U
  #define ZX279133_PPU_PC607_BLK_IDX	3U
  #define ZX279133_PPU_PC607_ORIG		0x0290128c00144127ULL
@@ -5035,7 +5035,7 @@ static_assert boundary locking:
 +	/*  5368 */ 0x01080a7c8a7f0520ULL, 0x0102000004008523ULL, 0x01080a7d8a7f0520ULL, 0x0102000008008523ULL,
 +	/*  5372 */ 0x01080a7e8a7f0520ULL, 0x0102000010008523ULL, 0x0010c0000000001fULL, 0x0000000000000000ULL,
 +	/*  5376 */ 0x0550001800000521ULL, 0x07502000080c0525ULL, 0x0018000120800004ULL, 0x01080a82031bcbe0ULL,
-+	/*  5380 */ 0x029031258006e405ULL, 0x0500812280008523ULL, 0x0201a030000100e7ULL, 0x01080a840afb0520ULL,
++	/*  5380 */ 0x029031258006e405ULL, 0x0500812280008523ULL, 0x0201a030000100e7ULL, 0x0100880002000520ULL,
 +	/*  5384 */ 0x0010c0000000001fULL, 0x0701c00028180523ULL, 0x0550001800000521ULL, 0x0290a83c221c208fULL,
 +	/*  5388 */ 0x0290a83c0203000fULL, 0x0290303c21b6e7afULL, 0x0290303b0006e4c3ULL, 0x0701c00028280520ULL,
 +	/*  5392 */ 0x0000000000000000ULL, 0x029030380006e007ULL, 0x02903038000ee347ULL, 0x0290a83800042627ULL,
@@ -5056,7 +5056,7 @@ static_assert boundary locking:
 +	/*  5452 */ 0x04080000281400cdULL, 0x0300000408000189ULL, 0x04000018000001c9ULL, 0x0102840000000520ULL,
 +	/*  5456 */ 0x01080aa880b58520ULL, 0x0690307024b6e0a5ULL, 0x0104200000000528ULL, 0x0000000000000000ULL,
 +	/*  5460 */ 0x0290aa110003a000ULL, 0x029030a18006e007ULL, 0x050180a400000527ULL, 0x0501a0a400000527ULL,
-+	/*  5464 */ 0x010490001c000527ULL, 0x04080000280c014dULL, 0x040800002800008dULL, 0x021500a0000101efULL,
++	/*  5464 */ 0x0503c12580000525ULL, 0x04080000280c014dULL, 0x040800002800008dULL, 0x021500a0000101efULL,
 +	/*  5468 */ 0x020520a4000100e7ULL, 0x0503c12580000525ULL, 0x0105d00000000524ULL, 0x0102840000000520ULL,
 +	/*  5472 */ 0x01080ab081ce0520ULL, 0x0105d00000000524ULL, 0x050180a400000527ULL, 0x0501a0a400000527ULL,
 +	/*  5476 */ 0x0103c00000000525ULL, 0x0300000408000189ULL, 0x04000018000001c9ULL, 0x0102840000000520ULL,
@@ -5225,12 +5225,12 @@ static_assert boundary locking:
 +	/*  5532 */ 0x0000000000000000ULL, 0x0000000000000000ULL, 0x01080acf8ad28520ULL, 0x0000000000000000ULL,
 +	/*  5536 */ 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL,
 +	/*  5540 */ 0x0000000000000000ULL, 0x01080ad30ab50520ULL, 0x029031228006e000ULL, 0x0102000002008523ULL,
-+	/*  5544 */ 0x0500812280008523ULL, 0x0201a030000100e7ULL, 0x0100880002000520ULL, 0x01080ad60afb0520ULL,
++	/*  5544 */ 0x0500812280008523ULL, 0x0201a030000100e7ULL, 0x0100880002000520ULL, 0x01080ad60a840520ULL,
 +	/*  5548 */ 0x02903122c006e000ULL, 0x0102000004008523ULL, 0x0500812280008523ULL, 0x0201a030000100e7ULL,
-+	/*  5552 */ 0x0100880002000520ULL, 0x01080ad90afb0520ULL, 0x029031230006e000ULL, 0x0102000008008523ULL,
-+	/*  5556 */ 0x0500812280008523ULL, 0x0201a030000100e7ULL, 0x0100880002000520ULL, 0x01080adc0afb0520ULL,
++	/*  5552 */ 0x0100880002000520ULL, 0x01080ad90a840520ULL, 0x029031230006e000ULL, 0x0102000008008523ULL,
++	/*  5556 */ 0x0500812280008523ULL, 0x0201a030000100e7ULL, 0x0100880002000520ULL, 0x01080adc0a840520ULL,
 +	/*  5560 */ 0x029031234006e000ULL, 0x0102000010008523ULL, 0x0500812280008523ULL, 0x0201a030000100e7ULL,
-+	/*  5564 */ 0x0100880002000520ULL, 0x01080adf0afb0520ULL, 0x0100c0000200052fULL, 0x01080ae00aa88520ULL,
++	/*  5564 */ 0x0100880002000520ULL, 0x01080adf0a840520ULL, 0x0100c0000200052fULL, 0x01080ae00aa88520ULL,
 +	/*  5568 */ 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL,
 +	/*  5572 */ 0x0000000000000000ULL, 0x01080ae30aa88520ULL, 0x0100c0000200052fULL, 0x01080ae40aa88520ULL,
 +	/*  5576 */ 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL,
@@ -5244,8 +5244,8 @@ static_assert boundary locking:
 +	/*  5608 */ 0x0300000408000189ULL, 0x04000018000001c9ULL, 0x01080af581ce0520ULL, 0x021520a4000100e7ULL,
 +	/*  5612 */ 0x020500a0000101efULL, 0x0000000000000000ULL, 0x050180a400000527ULL, 0x0501a0a400000527ULL,
 +	/*  5616 */ 0x0000000000000000ULL, 0x040800002808000dULL, 0x04080000281400cdULL, 0x0300000408000189ULL,
-+	/*  5620 */ 0x04000018000001c9ULL, 0x01080afb01ce0520ULL, 0x0100880002000520ULL, 0x0700c00008180521ULL,
-+	/*  5624 */ 0x0000000000000000ULL, 0x0000000000000000ULL, 0x029030182046e40fULL, 0x01080afe0a840520ULL,
++	/*  5620 */ 0x04000018000001c9ULL, 0x01080afb01ce0520ULL, 0x0000000000000000ULL, 0x0000000000000000ULL,
++	/*  5624 */ 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL,
  };
  
  static u64 zx279133_ppu_jmp_raw(u16 target_pc, u16 cur_pc)
@@ -5274,7 +5274,7 @@ static_assert boundary locking:
  
  	return 0x0290000000000000ULL | (t_hi << 41) |
  	       ((u64)(src & 0x3fU) << 35) | ((u64)(lsb & 0x1fU) << 30) |
-@@ -7210,76 +7179,46 @@
+@@ -7280,76 +7249,46 @@
  	       ((u64)((width - 1U) & 0x1fU));
  }
  
@@ -5389,7 +5389,7 @@ static_assert boundary locking:
  };
  
  static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
-@@ -7294,29 +7233,24 @@
+@@ -7364,29 +7303,24 @@
  
  	if (get_unaligned_be64(fw->data + 16 + 590 * 8) != ZX279133_PPU_PC590_ORIG ||
  	    get_unaligned_be64(fw->data + 16 + 344 * 8) != ZX279133_PPU_PC344_ORIG ||
@@ -5432,7 +5432,7 @@ static_assert boundary locking:
  		if (ret)
  			return ret;
  	}
-@@ -7349,51 +7283,43 @@
+@@ -7419,51 +7353,43 @@
  }
  
  /*
@@ -5509,7 +5509,7 @@ static_assert boundary locking:
  }
  
  static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
-@@ -7408,22 +7334,34 @@
+@@ -7478,22 +7404,34 @@
  		70U, 77U, 84U, 63U
  	};
  	static const u16 ut_hit_pcs[ZX279133_MAX_L2_PON_BRIDGES] = {
@@ -5548,7 +5548,7 @@ static_assert boundary locking:
  	};
  	u64 *ext_prog = prog + ZX279133_PPU_L2BR_D13_WORDS;
  	bool pon_ok = eth->has_pon_port &&
-@@ -7434,11 +7372,14 @@
+@@ -7504,11 +7442,14 @@
  	memcpy(prog, zx279133_l2br_d13_tmpl, sizeof(zx279133_l2br_d13_tmpl));
  	memcpy(ext_prog, zx279133_l2br_d13_ext_tmpl, sizeof(zx279133_l2br_d13_ext_tmpl));
  	if (!pon_ok || !READ_ONCE(eth->l2br_pon_active_count)) {
@@ -5566,7 +5566,7 @@ static_assert boundary locking:
  	}
  	memset(d13u_prog, 0, sizeof(u64) * ZX279133_PPU_L2BR_D13U_WORDS);
  	if (pon_ok) {
-@@ -7447,9 +7388,10 @@
+@@ -7517,9 +7458,10 @@
  
  			if (!s->active || !s->has_pon || !s->pon_untagged)
  				continue;
@@ -5580,7 +5580,7 @@ static_assert boundary locking:
  			zx279133_ppu_l2br_build_d13u(d13u_prog, ut_hit_pcs[k]);
  			break;
  		}
-@@ -7492,16 +7434,13 @@
+@@ -7562,16 +7504,13 @@
  		}
  		if (want_d21) {
  			/*
@@ -5603,7 +5603,7 @@ static_assert boundary locking:
  			for (k = 0; k < ZX279133_MAX_L2_PON_BRIDGES; k++) {
  				const struct zx279133_l2br_slot *s =
  					&eth->l2br_slots[k];
-@@ -7513,7 +7452,8 @@
+@@ -7583,7 +7522,8 @@
  						(u8)(10U + k), 1U, 0U, true);
  			}
  			d21_prog[6] = zx279133_ppu_jmp_raw(
@@ -5613,7 +5613,7 @@ static_assert boundary locking:
  			d21_prog[8] = zx279133_ppu_cbr_raw(924U, 15U, 4U, 2U,
  							   0U, false);
  			d21_prog[9] = zx279133_ppu_cbr_raw(
-@@ -7528,27 +7468,32 @@
+@@ -7598,27 +7538,32 @@
  			ext_prog[2U + ut_idx] = zx279133_ppu_jmp_raw(
  				ZX279133_PPU_L2BR_D21_PC,
  				(u16)(ZX279133_PPU_L2BR_D13_EXT_PC + 2U + ut_idx));
@@ -5656,7 +5656,7 @@ static_assert boundary locking:
  		}
  	}
  
-@@ -7559,19 +7504,13 @@
+@@ -7629,19 +7574,13 @@
  		if (!s->active || (s->has_pon && !pon_ok))
  			continue;
  		if (s->has_pon && s->pon_untagged) {
@@ -5677,7 +5677,7 @@ static_assert boundary locking:
  					(u16)(ZX279133_PPU_L2BR_D13_PC + off + 2U));
  			} else {
  				prog[off + 0U] = zx279133_ppu_jmp_raw(
-@@ -7585,7 +7524,8 @@
+@@ -7655,7 +7594,8 @@
  				       0x0fffU;
  
  			prog[6U + k] = zx279133_ppu_cbr_raw(
@@ -5687,7 +5687,7 @@ static_assert boundary locking:
  			prog[off + 0U] = zx279133_ppu_movi_u16(
  				3U, 0U, 16U, s->pon_tci ? s->pon_tci : wire_vid);
  			prog[off + 1U] = zx279133_ppu_movi_u16(
-@@ -7593,13 +7533,6 @@
+@@ -7663,13 +7603,6 @@
  			prog[off + 2U] = zx279133_ppu_movi_u16(
  				16U, 16U, 9U, s->usch_qid & 0x01ffU);
  		} else {
@@ -5701,7 +5701,7 @@ static_assert boundary locking:
  			prog[off + 0U] = zx279133_ppu_jmp_raw(
  				1591U,
  				(u16)(ZX279133_PPU_L2BR_D13_PC + off));
-@@ -7644,12 +7577,13 @@
+@@ -7714,12 +7647,13 @@
  				if (!(s->lan_tag_mask & BIT(p)))
  					continue;
  				ext_prog[eloff + idx] = zx279133_ppu_cbr_raw(
@@ -5717,7 +5717,7 @@ static_assert boundary locking:
  					(u16)(ZX279133_PPU_L2BR_D13_EXT_PC + eloff + idx));
  		}
  	}
-@@ -7747,9 +7681,6 @@
+@@ -7817,9 +7751,6 @@
  		goto out_gate;
  	}
  
@@ -5727,7 +5727,7 @@ static_assert boundary locking:
  	if (blk[ZX279133_PPU_PC607_BLK_IDX] != ZX279133_PPU_PC607_ORIG) {
  		blk[ZX279133_PPU_PC607_BLK_IDX] = ZX279133_PPU_PC607_ORIG;
  		ret = zx279133_ppu_hash_write(eth, ZX279133_PPU_PC607_BLK_PC,
-@@ -7766,14 +7697,22 @@
+@@ -7836,14 +7767,22 @@
  	memset(eth->ppu_l2br_d13u_prog, 0, sizeof(eth->ppu_l2br_d13u_prog));
  
  	if (arm) {
@@ -5755,7 +5755,7 @@ static_assert boundary locking:
  				if (ret)
  					goto out_gate;
  			}
-@@ -7787,16 +7726,16 @@
+@@ -7857,16 +7796,16 @@
  					goto out_gate;
  			}
  		}
@@ -5776,7 +5776,7 @@ static_assert boundary locking:
  			if (ret)
  				goto out_gate;
  		}
-@@ -7835,8 +7774,7 @@
+@@ -7905,8 +7844,7 @@
  	u16 no_pc = want_one ? miss_pc : match_pc;
  	u16 cond = 0x2800U | ((u16)(bit & 0xfU) << 5);
  
@@ -5786,7 +5786,7 @@ static_assert boundary locking:
  }
  
  static const u64 zx279133_tun_d04_tmpl[14] = {
-@@ -7853,7 +7791,7 @@
+@@ -7923,7 +7861,7 @@
  	0x01043a0004000521ULL, /* 10: 11851 MOVI SPR[16][30:29] <- 0b10 (Hit) */
  	0x050280100000053fULL, /* 11: 11852 SPR[10] <- SPR[2] */
  	0x040000800000061bULL, /* 12: 11853 ST_META meta[0x1860] <- SPR[16] */
@@ -5795,7 +5795,7 @@ static_assert boundary locking:
  };
  
  static void zx279133_ppu_tun_build_prog(u64 prog[ZX279133_PPU_TUN_D04_WORDS],
-@@ -8031,34 +7969,39 @@
+@@ -8101,34 +8039,39 @@
  		goto out_gate;
  	}
  
@@ -5848,7 +5848,7 @@ static_assert boundary locking:
  			if (ret)
  				goto out_gate;
  		}
-@@ -8067,7 +8010,7 @@
+@@ -8137,7 +8080,7 @@
  	memset(eth->ppu_tun_d04_prog, 0, sizeof(eth->ppu_tun_d04_prog));
  
  	if (arm) {
@@ -5857,7 +5857,7 @@ static_assert boundary locking:
  
  		for (i = 0; i < ARRAY_SIZE(prog); i += 4) {
  			ret = zx279133_ppu_hash_write(
-@@ -8075,16 +8018,20 @@
+@@ -8145,16 +8088,20 @@
  			if (ret)
  				goto out_gate;
  		}
@@ -5884,7 +5884,7 @@ static_assert boundary locking:
  			if (ret)
  				goto out_gate;
  		}
-@@ -8105,20 +8052,6 @@
+@@ -8175,20 +8122,6 @@
  	return ret;
  }
  
@@ -5905,7 +5905,7 @@ static_assert boundary locking:
  static int zx279132_ppu_translate_mcode(struct zx279133_eth *eth,
  					u64 *img, u32 first)
  {
-@@ -8200,46 +8133,45 @@
+@@ -8270,46 +8203,45 @@
  
  /*
   * ZX279132 PPU hardware does not auto-zero microthread SPRs on cold boot or
@@ -5980,7 +5980,7 @@ static_assert boundary locking:
  	}
  	for (i = 0; i < ARRAY_SIZE(sub); i += 4) {
  		ret = zx279133_ppu_hash_write(eth,
-@@ -8252,22 +8184,27 @@
+@@ -8322,22 +8254,27 @@
  		u32 tpc = ZX279132_PPU_PROLOG_STUB_PC + 4U * i;
  		u16 orig = zx279132_ppu_entry_pcs[i];
  		u64 blk[4] = {
@@ -6016,7 +6016,7 @@ static_assert boundary locking:
  		 ARRAY_SIZE(zx279132_ppu_entry_pcs));
  	return 0;
  }
-@@ -8275,26 +8212,24 @@
+@@ -8345,26 +8282,24 @@
  static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  					const struct firmware *fw)
  {
@@ -6048,7 +6048,7 @@ static_assert boundary locking:
  	};
  	u64 block[4];
  	unsigned int slot;
-@@ -8302,17 +8237,12 @@
+@@ -8372,17 +8307,12 @@
  
  	if (!zx279133_usb_smac0_available(eth) || !eth->ppu_wifi_d15_loaded)
  		return 0;
@@ -6071,7 +6071,7 @@ static_assert boundary locking:
  	for (slot = 0; slot < ARRAY_SIZE(program); slot += 4) {
  		ret = zx279133_ppu_hash_write(eth,
  					      ZX279133_PPU_USB_D22_PC + slot,
-@@ -8325,8 +8255,13 @@
+@@ -8395,8 +8325,13 @@
  		return ret;
  	if (block[0] != ZX279133_PPU_PC1936_HOOK)
  		return -ESTALE;

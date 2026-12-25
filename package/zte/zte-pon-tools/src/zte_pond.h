@@ -291,7 +291,7 @@ enum zte_mcast_gem {
 };
 
 enum zte_mgmt_vlan {
-	ZTE_MGMT_VLAN_AUTO	= 0, /* only behind a ZWRT FTTR master */
+	ZTE_MGMT_VLAN_AUTO	= 0, /* only behind a ZWRT FTTR master, with fttr_slave on */
 	ZTE_MGMT_VLAN_OFF	= 1, /* never */
 	ZTE_MGMT_VLAN_ANY	= 2, /* any OLT's IP host provisioning */
 };
@@ -305,7 +305,7 @@ enum zte_mgmt_mode {
 /* Management host the OLT provisioned: ME 134 + ME 47 tp_type 4 + ME 84 */
 struct zte_mgmt_state {
 	uint8_t mode; /* enum zte_mgmt_mode */
-	bool trusted; /* the OLT is a ZWRT FTTR master: input open on the host */
+	bool trusted; /* ZWRT FTTR master and fttr_slave on: ssh/LuCI open on the host */
 	uint16_t vid;
 	uint16_t iphost_eid;
 	uint8_t ip[4];
@@ -503,6 +503,13 @@ struct zte_oam_ctc_port {
 #define ZTE_OLT_REBOOT_MAX		3U
 #define ZTE_OLT_REBOOT_WINDOW_MS	(10ULL * 60ULL * 1000ULL)
 
+/*
+ * Some OLTs range the ONU again after their Reboot but never provision it,
+ * until it registers once more. Give the OLT this long in O5, that often.
+ */
+#define ZTE_OLT_REBOOT_SERVICE_MS	(60ULL * 1000ULL)
+#define ZTE_OLT_REBOOT_RETRIES		2U
+
 struct zte_olt_reboot_guard {
 	uint64_t since_ms;	/* first Reboot of the current window */
 	unsigned int count;
@@ -678,6 +685,9 @@ struct zte_pond_ctx {
 	/* OMCI Reboot or CTC ResetONU, answered but not carried out yet */
 	uint64_t olt_reboot_due_ms;	/* 0 = none */
 	struct zte_olt_reboot_guard olt_reboot_guard;
+	/* After an OMCI Reboot, until the service is back */
+	unsigned int olt_reboot_retries;	/* re-registrations left */
+	uint64_t olt_reboot_service_ms;	/* O5 without service until, 0 = not in O5 */
 	bool pon_ever_up;
 	bool led_in_use_cached;
 	uint64_t next_led_in_use_ms;

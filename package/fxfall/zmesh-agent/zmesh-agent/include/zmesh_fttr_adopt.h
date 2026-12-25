@@ -73,6 +73,11 @@ struct zmesh_fttr_adopt_ctx {
 	uint64_t           hold_cfg_mtime_ns;
 	uint32_t           probe_tx_cnt;
 	uint32_t           probe_rx_ctrl_cnt;
+	/* LAN of a unit that joined over a cable (zmesh_wired_lan_tick) */
+	uint64_t           wired_next_ms;
+	uint64_t           wired_retry_ms;
+	uint32_t           wired_backoff_s;
+	bool               wired_live;
 	char               bridge[16];
 	char               pon_ifname[16];
 	char               pond_sock_path[96];
@@ -128,6 +133,24 @@ void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,
 			   uint64_t now_ms,
 			   bool *need_reopen_l2);
 
+typedef enum {
+	ZMESH_WIRED_LAN_NONE  = 0,
+	ZMESH_WIRED_LAN_ADOPT = 1, /* wired-lan <bridge> adopt */
+	ZMESH_WIRED_LAN_CHECK = 2  /* wired-lan <bridge> check live|lost */
+} zmesh_wired_lan_act_t;
+
+/*
+ * A unit that joined over a cable instead of the fibre: once the controller
+ * has let it in and its Wi-Fi config is applied, /usr/libexec/zmesh/wired-lan
+ * switches the DHCP server off and makes the LAN a DHCP client; later it is
+ * started every minute to look after the lease. The script runs detached and
+ * does nothing where it does not fit. Returns what was started (nothing is
+ * really started in a sandbox or a dry run).
+ */
+zmesh_wired_lan_act_t zmesh_wired_lan_tick(struct zmesh_fttr_adopt_ctx *fc,
+					   const struct zmesh_agent_ctx *ag,
+					   uint64_t now_ms);
+
 /* zmesh.global.fttr_cascade (zte_mesh fallback) == '1' */
 bool zmesh_fttr_cascade_enabled(const struct zmesh_fttr_adopt_ctx *fc);
 
@@ -147,7 +170,7 @@ bool zmesh_fttr_cascade_enabled(const struct zmesh_fttr_adopt_ctx *fc);
  * Explicit unbind of an adopted FTTR slave (shell, exposed for unit tests):
  * restore /etc/zmesh-adopt-backup, take <pon> out of <bridge>, give the LAN
  * its standalone static address and DHCP server back when it was an FTTR
- * DHCP client (WAN auto restored), pon.main.fttr_slave as before the adoption,
+ * DHCP client (WAN auto restored) or one made by wired-lan, pon.main.fttr_slave as before the adoption,
  * user_disabled='1', l2br_gpon_untagged N after nomaster; reloads run in the background.
  */
 bool zmesh_fttr_unbind_script(const struct zmesh_fttr_adopt_ctx *fc,

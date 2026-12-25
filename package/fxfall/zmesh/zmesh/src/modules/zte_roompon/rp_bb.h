@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * RoomPON module: JSON reply builder and argument table, in the shape of
- * the blobmsg calls the former ubus object used, on json-c objects.
+ * RoomPON module: JSON reply builder and argument table on json-c objects,
+ * in the shape of the libubox blobmsg calls.
  */
 #ifndef ZTE_ROOMPON_BB_H
 #define ZTE_ROOMPON_BB_H

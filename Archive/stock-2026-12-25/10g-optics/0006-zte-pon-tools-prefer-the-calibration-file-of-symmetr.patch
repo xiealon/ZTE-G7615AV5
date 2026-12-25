@@ -1,0 +1,176 @@
+From 10f1b715e8c58048fd19e1b43125fb7b83aa79ef Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 06:06:59 +0800
+Subject: [PATCH 6/8] zte-pon-tools: prefer the calibration file of symmetric
+ 10G modes
+
+Units can carry separate files for XGS-PON (..._gpons.bin) and symmetric
+10G-EPON (..._epons.bin). Take them in these modes, and not in the others.
+Where there is only one kind it is used in every mode, as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ package/zte/zte-pon-tools/src/pon_calibrate.c | 63 ++++++++++++++-----
+ 1 file changed, 49 insertions(+), 14 deletions(-)
+
+diff --git a/package/zte/zte-pon-tools/src/pon_calibrate.c b/package/zte/zte-pon-tools/src/pon_calibrate.c
+index ee81d57d3a..7d3a511081 100644
+--- a/package/zte/zte-pon-tools/src/pon_calibrate.c
++++ b/package/zte/zte-pon-tools/src/pon_calibrate.c
+@@ -461,10 +461,23 @@ static bool bin_file_matches_chip_filter(const char *path,
+ 	return filt == BIN_CHIP_ONLY_GN25L95 ? is_25 : !is_25;
+ }
+ 
+-static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only,
+-				enum bin_chip_filter filt,
++/*
++ * @want_sym: XGS-PON or 10G-EPON symmetric. The stock driver has files of
++ * their own for them (..._gpons.bin, ..._epons.bin); where a unit carries only
++ * one of the two kinds, that one is used in every mode.
++ */
++static bool find_bin_calib_file(const char *dir, bool want_epon, bool want_sym,
++				bool exact_only, enum bin_chip_filter filt,
+ 				char *out_path, size_t out_sz)
+ {
++	static const char * const epons_cands[] = {
++		"bob_GN28L96_epons.bin", "BOB_GN28L96_EPONS.bin",
++		"bob/bob_GN28L96_epons.bin",
++	};
++	static const char * const gpons_cands[] = {
++		"bob_GN28L96_gpons.bin", "BOB_GN28L96_GPONS.bin",
++		"bob/bob_GN28L96_gpons.bin",
++	};
+ 	static const char * const epon_cands[] = {
+ 		"bob_GN28L96_epon.bin", "bob_GN28L95_epon.bin",
+ 		"bob_GN25L95_epon.bin", "BOB_GN28L96_EPON.bin",
+@@ -491,6 +504,14 @@ static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only
+ 	size_t nsecond = want_epon ? (sizeof(gpon_cands) / sizeof(gpon_cands[0])) :
+ 				     (sizeof(epon_cands) / sizeof(epon_cands[0]));
+ 
++	for (size_t i = 0; want_sym && i < sizeof(gpons_cands) / sizeof(gpons_cands[0]); i++) {
++		size_t fsz = 0;
++		if (file_exists_nonempty(dir, want_epon ? epons_cands[i] : gpons_cands[i],
++					 out_path, out_sz, &fsz) &&
++		    (fsz == 1028U || fsz == 1024U) &&
++		    bin_file_matches_chip_filter(out_path, filt))
++			return true;
++	}
+ 	for (size_t i = 0; i < nfirst; i++) {
+ 		size_t fsz = 0;
+ 		if (file_exists_nonempty(dir, first[i], out_path, out_sz, &fsz) &&
+@@ -518,7 +539,8 @@ static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only
+ 	/* Scan top-level and `bob/` subdir for any 1028B/1024B *.bin (prefer mode tag) */
+ 	const char *subdirs[2] = { "", "/bob" };
+ 	const char *pref_tag = want_epon ? "epon" : "gpon";
+-	char fallback_path[512] = "";
++	const char *sym_tag = want_epon ? "epons" : "gpons";
++	char other_path[512] = "", fallback_path[512] = "";
+ 
+ 	for (int s = 0; s < 2; s++) {
+ 		char sdir[300];
+@@ -541,18 +563,27 @@ static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only
+ 			if (stat(fp, &sb) == 0 && S_ISREG(sb.st_mode) &&
+ 			    (sb.st_size == 1028 || sb.st_size == 1024) &&
+ 			    bin_file_matches_chip_filter(fp, filt)) {
+-				if (str_contains_ci(de->d_name, pref_tag)) {
++				if (str_contains_ci(de->d_name, pref_tag) &&
++				    str_contains_ci(de->d_name, sym_tag) != want_sym &&
++				    (size_t)fn < sizeof(other_path)) {
++					if (!other_path[0])
++						memcpy(other_path, fp, (size_t)fn + 1U);
++				} else if (str_contains_ci(de->d_name, pref_tag)) {
+ 					memcpy(out_path, fp, (size_t)fn + 1U);
+ 					closedir(d);
+ 					return true;
+-				}
+-				if (!exact_only && !fallback_path[0] &&
+-				    (size_t)fn < sizeof(fallback_path))
++				} else if (!exact_only && !fallback_path[0] &&
++					   (size_t)fn < sizeof(fallback_path)) {
+ 					memcpy(fallback_path, fp, (size_t)fn + 1U);
++				}
+ 			}
+ 		}
+ 		closedir(d);
+ 	}
++	if (other_path[0]) {
++		snprintf(out_path, out_sz, "%s", other_path);
++		return true;
++	}
+ 	if (!exact_only && fallback_path[0]) {
+ 		snprintf(out_path, out_sz, "%s", fallback_path);
+ 		return true;
+@@ -1589,12 +1620,13 @@ static bool find_gn_ascii_in_mounts(const struct calib_mount *mounts, size_t nmn
+ }
+ 
+ static bool find_bin_in_mounts(const struct calib_mount *mounts, size_t nmnts,
+-			       bool want_epon, enum bin_chip_filter filt,
++			       bool want_epon, bool want_sym,
++			       enum bin_chip_filter filt,
+ 			       struct calib_target *out)
+ {
+ 	/* Pass 1: exact mode-matched *.bin across all mounts */
+ 	for (size_t m = 0; m < nmnts; m++) {
+-		if (find_bin_calib_file(mounts[m].dir, want_epon, true, filt,
++		if (find_bin_calib_file(mounts[m].dir, want_epon, want_sym, true, filt,
+ 					out->src_path, sizeof(out->src_path))) {
+ 			out->kind = CALIB_TARGET_BIN;
+ 			out->mnt_idx = (int)m;
+@@ -1604,7 +1636,7 @@ static bool find_bin_in_mounts(const struct calib_mount *mounts, size_t nmnts,
+ 	}
+ 	/* Pass 2: cross-mode or generic *.bin fallback */
+ 	for (size_t m = 0; m < nmnts; m++) {
+-		if (find_bin_calib_file(mounts[m].dir, want_epon, false, filt,
++		if (find_bin_calib_file(mounts[m].dir, want_epon, want_sym, false, filt,
+ 					out->src_path, sizeof(out->src_path))) {
+ 			out->kind = CALIB_TARGET_BIN;
+ 			out->mnt_idx = (int)m;
+@@ -1889,6 +1921,8 @@ int zte_pon_calibrate_main(int argc, char **argv)
+ 
+ 	uint8_t pon_mode = detect_requested_pon_mode();
+ 	bool want_epon = zte_mode_is_epon(pon_mode);
++	bool want_sym = pon_mode == ZTE_PON_MODE_XGSPON ||
++			pon_mode == ZTE_PON_MODE_10GEPON_SYM;
+ 	int gpon_bus = (!zc_root_prefix()[0] && !g_mock_i2c_write) ?
+ 		       zte_find_gpon_i2c_bus() : -1;
+ 	int pri_bus = (!zc_root_prefix()[0] && !g_mock_i2c_write) ?
+@@ -1959,7 +1993,7 @@ int zte_pon_calibrate_main(int argc, char **argv)
+ 		memset(&sib_tgt, 0, sizeof(sib_tgt));
+ 		sib_tgt.mnt_idx = -1;
+ 		if (want_aux_gpon && pri_bus != gpon_bus) {
+-			if (find_bin_in_mounts(mounts, nmnts, false,
++			if (find_bin_in_mounts(mounts, nmnts, false, false,
+ 					       BIN_CHIP_EXCLUDE_GN25L95,
+ 					       &sib_tgt) &&
+ 			    sib_tgt.kind == CALIB_TARGET_BIN)
+@@ -1967,7 +2001,7 @@ int zte_pon_calibrate_main(int argc, char **argv)
+ 					sib_tgt.src_path, pri_bus, force,
+ 					&sib_bres);
+ 		} else if (!want_aux_gpon && gpon_bus != bus) {
+-			if (find_bin_in_mounts(mounts, nmnts, false,
++			if (find_bin_in_mounts(mounts, nmnts, false, false,
+ 					       BIN_CHIP_ONLY_GN25L95,
+ 					       &sib_tgt) &&
+ 			    sib_tgt.kind == CALIB_TARGET_BIN)
+@@ -2040,7 +2074,7 @@ int zte_pon_calibrate_main(int argc, char **argv)
+ 		 * GN25L95-H95 bin path -- never the UX3326 ini. */
+ 		if (!g_mock_i2c_write) {
+ 			if (!find_zx279511_ini_in_mounts(mounts, nmnts, &tgt))
+-				(void)find_bin_in_mounts(mounts, nmnts, want_epon,
++				(void)find_bin_in_mounts(mounts, nmnts, want_epon, want_sym,
+ 							 bin_filt, &tgt);
+ 		}
+ 	} else {
+@@ -2062,7 +2096,8 @@ int zte_pon_calibrate_main(int argc, char **argv)
+ 			    !find_gn_ascii_in_mounts(mounts, nmnts, 3, &tgt) &&
+ 			    !find_gn_ascii_in_mounts(mounts, nmnts, 1, &tgt)) {
+ 				if (!g_mock_i2c_write)
+-					(void)find_bin_in_mounts(mounts, nmnts, want_epon, bin_filt, &tgt);
++					(void)find_bin_in_mounts(mounts, nmnts, want_epon, want_sym,
++								 bin_filt, &tgt);
+ 			}
+ 		}
+ 	}
+-- 
+2.53.0.windows.2
+

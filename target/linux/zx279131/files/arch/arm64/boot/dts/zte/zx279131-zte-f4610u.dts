@@ -23,6 +23,36 @@
 	};
 };
 
+/*
+ * F4610U front-panel LEDs are the same bank/line mapping as the common
+ * F7610 DTSI (global GPIO numbers): power 52=gpio3:4, pon 75=gpio4:11,
+ * los 21=gpio1:5, wan 51=gpio3:3, wlan 49=gpio3:1, wps 18=gpio1:2.
+ * Only the phone LED and the USB port trigger mapping are board-specific.
+ * The previous GPIO numbers 18..75 were used against 16-line gpio0 and made
+ * every consumer defer forever.
+ */
+&led_usb1 {
+	trigger-sources = <&usb2_port1>;
+};
+
+&led_usb2 {
+	trigger-sources = <&usb3_port1>;
+};
+
+&pon {
+	/* common F7610 DTSI already sets tx-power-gpios = <&gpio3 0> (GPIO 48). */
+	rx-los-gpios = <&gpio2 15 GPIO_ACTIVE_HIGH>;	/* global GPIO 47 */
+};
+
+/*
+ * The ZX279133 watchdog reset-route register does not latch on the
+ * ZX279131, so keep this watchdog disabled until 131 reset routing is
+ * implemented.
+ */
+&watchdog0 {
+	status = "disabled";
+};
+
 &spifc {
 	status = "okay";
 

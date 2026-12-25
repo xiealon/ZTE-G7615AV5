@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Board-agnostic dual-MAC seeding (macaddr_base), initial 2.4G HE40 / 5G HE160
 # promotion, and legacy mtwifi / HIF2-slave UCI cleanup for MediaTek MT7916 /
-# MT7915 PCIe radios on ZTE ZX279133 / ZX279132 platforms.
+# MT7915 PCIe radios on ZTE ZX279133 / ZX279132 platforms. On MT7993 only the
+# initial 5G EHT160 promotion: zte-wlan-caldata provides its MACs.
 # Runs at 09-* before 10-wifi-detect so first-boot wireless bring-up sees
 # finalized MACs and 802.11ax channel widths without extra restarts.
 
@@ -13,7 +14,7 @@ read -r pci_vendor < "/sys/$DEVPATH/device/vendor" 2>/dev/null || exit 0
 read -r pci_device < "/sys/$DEVPATH/device/device" 2>/dev/null || exit 0
 [ "$pci_vendor" = "0x14c3" ] || exit 0
 case "$pci_device" in
-0x7906|0x7915) ;;
+0x7906|0x7915|0x7993) ;;
 *) exit 0 ;;
 esac
 
@@ -28,6 +29,47 @@ trap 'rmdir "$lock_dir" 2>/dev/null' EXIT INT TERM
 
 . /lib/functions.sh
 . /lib/functions/system.sh
+
+dev_real="$(readlink -f "/sys/$DEVPATH/device" 2>/dev/null)"
+[ -n "$dev_real" ] || exit 0
+bdf="${dev_real##*/}"
+
+phy_has_160() {
+	if [ -f /etc/board.json ] && command -v jsonfilter >/dev/null 2>&1; then
+		jsonfilter -i /etc/board.json -e '@.wlan.*.info.bands["5G"].max_width' 2>/dev/null | \
+			grep -qx '160' && return 0
+	fi
+	[ -n "$DEVICENAME" ] && command -v iw >/dev/null 2>&1 && \
+		iw phy "$DEVICENAME" info 2>/dev/null | grep -q '160 MHz'
+}
+
+wifi_devices() {
+	uci -q show wireless | sed -n 's/^wireless\.\([^.]*\)=wifi-device$/\1/p'
+}
+
+# MT7993: 160 MHz on the 5G radio, as stock, when its section has just been
+# generated. Sections that were there before are left alone.
+if [ "$pci_device" = "0x7993" ]; then
+	known=" $(wifi_devices | tr '\n' ' ') "
+	[ -f /etc/board.json ] && /sbin/wifi config
+	phy_has_160 || exit 0
+
+	for sec in $(wifi_devices); do
+		case "$known" in
+		*" $sec "*) continue ;;
+		esac
+		case "$(uci -q get "wireless.$sec.path")" in
+		*"$bdf"|*"$bdf+"[0-9]*) ;;
+		*) continue ;;
+		esac
+		[ "$(uci -q get "wireless.$sec.band")" = "5g" ] || continue
+		[ "$(uci -q get "wireless.$sec.htmode")" = "EHT80" ] || continue
+		uci -q set "wireless.$sec.htmode=EHT160"
+		uci -q set "wireless.$sec.zte_defaults_seeded=1"
+		uci -q commit wireless
+	done
+	exit 0
+fi
 
 # Clean up any legacy out-of-tree mtwifi sections or phantom HIF2-slave (0x790a)
 # sections preserved across sysupgrade before running /sbin/wifi config.
@@ -83,10 +125,6 @@ fi
 
 [ -f /etc/board.json ] && /sbin/wifi config
 
-dev_real="$(readlink -f "/sys/$DEVPATH/device" 2>/dev/null)"
-[ -n "$dev_real" ] || exit 0
-bdf="${dev_real##*/}"
-
 factory_mac=""
 if [ -x /usr/sbin/zte-ponctl ]; then
 	factory_mac="$(/usr/sbin/zte-ponctl factory 2>/dev/null | sed -n 's/^mac=//p')"
@@ -103,13 +141,7 @@ case "$factory_mac" in
 esac
 
 phy_supports_160=0
-if [ -f /etc/board.json ] && command -v jsonfilter >/dev/null 2>&1; then
-	jsonfilter -i /etc/board.json -e '@.wlan.*.info.bands["5G"].max_width' 2>/dev/null | \
-		grep -qx '160' && phy_supports_160=1
-fi
-if [ "$phy_supports_160" = "0" ] && [ -n "$DEVICENAME" ] && command -v iw >/dev/null 2>&1; then
-	iw phy "$DEVICENAME" info 2>/dev/null | grep -q '160 MHz' && phy_supports_160=1
-fi
+phy_has_160 && phy_supports_160=1
 
 changed=0
 

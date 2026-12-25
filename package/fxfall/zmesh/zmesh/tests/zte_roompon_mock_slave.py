@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """
 End-to-end test of RoomPON in zmeshd (zte_oem module) against a mock stock
-G1615 slave. Ported from the zte-roompond test: the same checks, the calls
-go to zmesh.mod.call (op = the former ubus method) instead of ubus.
+G1615 slave. ubus() below sends an op through zmesh.mod.call and returns its
+status, which is numbered as the ubus status codes.
 
 The mock speaks what the G1615 /bin/fttr (V3.0.6P2N3) sends, taken from the
-binary (not from roompond): report_roompon_slave_cap 0x14ca0 (zlib, plain
+binary (not from roompon.c): report_roompon_slave_cap 0x14ca0 (zlib, plain
 names, only handled M->S ids), report BR0 0x1bad8, STA info 0x1bf80,
 notify_roompon_slave_event_buf 0x1885c (MAC + BE event + body), and it
 checks what the master sends against the AV5 master layouts.
@@ -211,8 +211,16 @@ class ZscpSlave:
                 res = {"Status": "-1", "CmdType": cmd}
             else:
                 res["FSUList"] = {"MAC": self.mac, "radioinfo": [
-                    {"RadioType": "2.4G", "Enable": "1", "Channel": "6"},
-                    {"RadioType": "5G", "Enable": "1", "Channel": "36"}]}
+                    # field names and value forms of a live V3.0.6P2T2 answer
+                    {"RadioType": "2.4G", "Enable": "1", "TransmitPower": "100",
+                     "Standard": "b/g/n/ax", "Channel": "6", "AutoChannelEnable": "true",
+                     "FrequencyWidth": "20M", "FrequencyWidthList": "20M,40M,Auto20M40M",
+                     "CurrentChannelWidth": "1", "Noise": "-92", "IdlePercent": "79"},
+                    {"RadioType": "5G", "Enable": "1", "TransmitPower": "100",
+                     "Standard": "a/n/ac/ax", "Channel": "36", "AutoChannelEnable": "true",
+                     "FrequencyWidth": "160M",
+                     "FrequencyWidthList": "20M,40M,Auto20M40M,80M,160M",
+                     "CurrentChannelWidth": "4", "Noise": "-95", "IdlePercent": "61"}]}
         # Placeholders below: the answer layouts of GET_WIFI_NEIGHBOR,
         # GET_FSU_LAN_INFO and GET_FSU_UPPON_INFO were not taken from the
         # binary; only the request side and the Status shell are tested.
@@ -347,7 +355,7 @@ def result_of(res, raw):
 
 
 def ubus_raw_call(method, args=None, tmo=30):
-    """The former 'ubus call zte.roompon': waits on the ticket, rc = status."""
+    """One zmesh.mod.call op: waits on the ticket, rc = status."""
     p = {"op": method}
     p.update(args or {})
     try:
@@ -480,7 +488,7 @@ def main():
     state = os.path.join(WORK, "roompon.json")
     if os.path.exists(state):
         os.unlink(state)
-    log = open(os.path.join(WORK, "roompond.log"), "w")
+    log = open(os.path.join(WORK, "zmeshd.log"), "w")
     # tests/zte_roompon_fail_bind.so makes bind() to the upgrade port fail
     # while FAIL_BIND exists, SO_BINDTODEVICE of a listener while
     # FAIL_BIND.dev does (forced upgrade test).
@@ -546,7 +554,7 @@ def main():
     srv.start()
 
     rc, st, _ = ubus("status")
-    check(rc == 0 and st and st["listening"] and st["port"] == 23003, "ubus status, listening")
+    check(rc == 0 and st and st["listening"] and st["port"] == 23003, "status, listening")
     check(st and "wan_state" not in st and "wan_interface" not in st and
           st.get("push_wanled") is True and st.get("force_channel") == "off",
           "status: no WAN state (not probed), push_wanled on, force_channel off")
@@ -619,7 +627,7 @@ def main():
     sl = (lst or {}).get("slaves", [])
     check(rc == 0 and len(sl) == 1 and sl[0]["mac"] == SLAVE_MAC17 and sl[0]["registered"]
           and sl[0]["online"] and sl[0]["clients"] == 1 and sl[0].get("SN") == "ZTEGFAKE0001"
-          and sl[0].get("mf") and sl[0].get("zscp"), "ubus list shows the slave")
+          and sl[0].get("mf") and sl[0].get("zscp"), "list shows the slave")
     sta2 = json.loads(json.dumps(sta))
     sta2["parameter"]["MAC"] = "b1b2b3b4b5b6"
     sta2["parameter"]["ParentMac"] = ""
@@ -1151,6 +1159,19 @@ def module_tests(conf, opts, srv):
     check(rc == 0 and st and st.get("listening"), "enabled again: listening")
 
 
+def read_back(srv, tmo=8):
+    """Wait for the master's own radio query after a radio setting (~3 s)."""
+    end = time.time() + tmo
+    while time.time() < end:
+        ev = srv.events[-1] if srv.events else None
+        if ev and ev[1] == 17 and \
+                jbody(ev).get("parameter", {}).get("CmdType") == "GET_FSU_WLAN_RADIO_INFO":
+            time.sleep(0.5)
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def zscp_tests(restart_with):
     # 16. Z1 lists no MF: queries go over ZSCP (event 17 / 16), via zscp
     z1 = ZscpSlave(Z1_IP, Z1_MAC)
@@ -1172,7 +1193,7 @@ def zscp_tests(restart_with):
           isinstance(P.get("SequenceId"), str) and all(isinstance(v, str) for v in P.values()),
           "event 17 body: string id, lowercase parameter, MAC = slave 12 hex upper: %s" % req)
     check(rc == 0 and out.get("ok") and out.get("via") == "zscp" and "mf" not in out and
-          out["response"]["result"]["FSUList"]["Num"] == "1", "ubus sfu_info answered over event 16")
+          out["response"]["result"]["FSUList"]["Num"] == "1", "sfu_info answered over event 16")
     rc, info, _ = ubus("info", {"mac": Z1_MAC17})
     check(rc == 0 and info.get("sfu_info", {}).get("CpuPercent") == "9",
           "GET_FSU_INFO FSUList cached as sfu_info")
@@ -1286,6 +1307,21 @@ def zscp_tests(restart_with):
     P1 = jbody(evs[1]).get("parameter", {}) if len(evs) > 1 else {}
     check(P1.get("CmdType") == "SET_FSU_WLAN_RADIO_INFO" and P1.get("Channel") == "6" and
           out.get("via") == "zscp", "set_radio: MF error, then ZSCP radio set")
+    check(read_back(s2), "the radios are read back after a radio setting")
+    check("radio_set" not in slave_entry(Z2_MAC17), "a taken radio setting leaves no error")
+    # the widths have other names on each channel
+    rc, out, evs = call(s2, "set_radio", Z2_MAC17, {"params": {
+        "RadioType": "5G", "FrequencyWidth": "Auto20M40M80M"}, "confirm": "set"}, n=2)
+    P0 = jbody(evs[0]).get("Parameter", {}) if evs else {}
+    P1 = jbody(evs[1]).get("parameter", {}) if len(evs) > 1 else {}
+    check(P0.get("FrequencyWidth") == "Auto20M40M80M" and P1.get("FrequencyWidth") == "80M",
+          "set_radio 80 MHz: MF %s, ZSCP %s" % (P0.get("FrequencyWidth"), P1.get("FrequencyWidth")))
+    check(read_back(s2), "the radios are read back again")
+    n0 = len(s2.events)
+    rc, out, _ = ubus("set_radio", {"mac": Z2_MAC17, "params": {
+        "RadioType": "5G", "Channel": "149", "FrequencyWidth": "160M"}, "confirm": "set"})
+    check(rc != 0 and "160M only" in (out or {}).get("error", "") and len(s2.events) == n0,
+          "set_radio: 160 MHz on channel 149 refused with the reason")
     n0 = len(s2.events)
     rc, out, _ = ubus("set_radio", {"mac": Z2_MAC17, "params": {"RadioType": "5G",
                                     "TransmitPower": "50"}, "confirm": "set"})
@@ -1295,6 +1331,10 @@ def zscp_tests(restart_with):
     time.sleep(0.5)
     check(s2.events[-1][1] == 31 and out.get("via") == "mf" and not out.get("ok"),
           "set_radio 5G channel 14: MF only (the ZSCP checks refuse it), no fallback")
+    e = slave_entry(Z2_MAC17)
+    check(e.get("radio_set") == "failed" and "Status -3" in e.get("radio_set_error", ""),
+          "the refused radio setting stays visible: %s" % e.get("radio_set_error"))
+    check(read_back(s2), "the radios are read back after a refused setting")
     # channel auto-select and segment speed change the slave: confirm "set" too
     for cmd in ("TRIGGER_WHOLE_NET_WIFI_CHANNEL_AUTO_SELECT", "START_SEGMENT_SPEED"):
         n0 = len(s2.events)
@@ -1688,8 +1728,10 @@ def reboot_tests():
     while state() != (True, False) and time.time() - t0 < 140:
         time.sleep(1)
     dt = time.time() - t0
-    sent = [e[1] for e in s5.events[n0:]]       # 17: force_channel zscp is left from above
-    check(state() == (True, False) and sent == [17] and 115 <= dt <= 130,
+    # over ZSCP (force_channel is left from above); its answer goes on to the radios
+    sent = [jbody(e).get("parameter", {}).get("CmdType") for e in s5.events[n0:]]
+    check(state() == (True, False) and sent[:1] == ["GET_FSU_INFO"] and
+          sent[1:] in ([], ["GET_FSU_WLAN_RADIO_INFO"]) and 115 <= dt <= 130,
           "never went down, poll off: asked once and online again after %.0f s: %s" % (dt, sent))
     ubus("forget", {"mac": Z5_MAC17})
 
@@ -1776,7 +1818,7 @@ finally:
     off = [(sv.mac, e[2].hex()) for sv in SERVERS for e in sv.events
            if e[1] == 5 and e[2] not in (LED_ON, bytes.fromhex("00000001"))]
     check(SERVERS and not off, "event 5 only ever LED on (bar the raw push test): %s" % off)
-    log = os.path.join(WORK, "roompond.log")
+    log = os.path.join(WORK, "zmeshd.log")
     if os.path.exists(log):
         text = open(log).read()
         check(FAKE_PSK in text and FAKE_VRDAT in text and "registered again" in text,

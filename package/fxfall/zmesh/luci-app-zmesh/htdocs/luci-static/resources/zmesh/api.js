@@ -807,7 +807,7 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 			var wifiCnt = cliList.filter(function(c) { return c.conn_type !== 'wired' && c.conn_type !== 'lan'; }).length;
 			var lanCnt = cliList.filter(function(c) { return c.conn_type === 'lan'; }).length;
 			var wiredCnt = cliList.length - wifiCnt - lanCnt;
-			var titleTag = isRoot ? (n.role === 'master' ? _('[AC Controller]') : _('[Controller]')) : (isOnline ? '' : _('[Offline]'));
+			var titleTag = isRoot ? (n.role === 'master' ? _('[AC Controller]') : (n.role === 'agent' ? '[' + _('Agent') + ']' : _('[Controller]'))) : (isOnline ? '' : _('[Offline]'));
 			var titlePrefix = titleTag ? (titleTag + ' ') : '';
 			var titleStr = truncPx(titlePrefix + (n.alias || n.hostname || n.node_id), 182, 13);
 			var oemRealName = (n.proto && isOemStockProto(n.proto)) ?
@@ -1049,8 +1049,8 @@ function renderClientBandPills(c) {
 	} else if (c.conn_type === 'lan') {
 		out.push(pill('muted', (_('LAN · via') + ' ') + (c.ifname || 'br-lan')));
 	} else {
-		var b = c.band || '5G';
-		var tone = (b === 'MLO' || b === '6G') ? 'purple' : ((b === '2.4G') ? 'cyan' : 'accent');
+		var b = c.band || '';
+		var tone = (b === 'MLO' || b === '6G') ? 'purple' : ((b === '2.4G') ? 'cyan' : (b ? 'accent' : 'muted'));
 		var gen = (c.wifi_gen >= 4 && c.wifi_gen <= 7) ? (' · Wi-Fi ' + c.wifi_gen) : '';
 		out.push(pill(tone, (b || 'Wi-Fi') + gen));
 		if (c.vap_role === 'guest')
@@ -1136,7 +1136,10 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 				return;
 			}
 			ui.hideModal();
-			ui.addTimeLimitedNotification(null, E('p', {}, [ String(okMsg) ]), 3000, 'notice');
+			if (res && res.warning)
+				ui.addTimeLimitedNotification(null, E('p', {}, [ okMsg + ' · ' + String(res.warning) ]), 10000, 'warning');
+			else
+				ui.addTimeLimitedNotification(null, E('p', {}, [ okMsg ]), 3000, 'notice');
 			if (typeof onDone === 'function')
 				onDone();
 		}).catch(function(err) {
@@ -1182,7 +1185,7 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 							action: 'set_pin',
 							target_node_id: pn,
 							pinned_band: pb
-						}, (pn || pb) ? _('Client AP binding policy saved and dispatched') : _('Client AP binding removed'));
+						}, (pn || pb) ? _('Client AP binding policy saved') : _('Client AP binding removed'));
 					}).catch(function(err) {
 						errEl.textContent = (err && err.message) ? err.message : _('Please check the input field format');
 						errEl.style.display = '';
@@ -1236,8 +1239,7 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 			})
 		}, _('Save Remark'));
 
-		/* As an array: ui.showModal() takes a string title as HTML, and names
-		 * come from DHCP, 1905 or RoomPON peers. */
+		/* ui.showModal() renders a string title as HTML; an array becomes text. */
 		ui.showModal([ (_('Client Connection & Roaming Control —') + ' ') + (c.alias || c.hostname || c.mac || '') ], [
 			E('div', { 'class': 'zmesh-modal' }, [
 				errEl,

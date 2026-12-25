@@ -254,7 +254,13 @@ function fmtUptime(sec) {
 	return r + '秒';
 }
 
-function fmtOnuState(st, blocked) {
+/* Why the master took it offline, as far as it knows */
+function offlineText(reason) {
+	return reason === 'power_off' ? '离线（断电）' :
+		reason === 'no_signal' ? '离线（收不到光信号）' : '离线';
+}
+
+function fmtOnuState(st, blocked, reason) {
 	if (blocked || st === 'ROGUE_ISOLATED')
 		return { tone: 'err', text: '已隔离' };
 	var s = String(st || 'OFFLINE').toUpperCase();
@@ -264,7 +270,7 @@ function fmtOnuState(st, blocked) {
 		return { tone: 'warn', text: '配置同步中' };
 	if (s === 'DISCOVERED' || s === 'RANGING')
 		return { tone: 'warn', text: '测距注册中' };
-	return { tone: 'muted', text: '离线' };
+	return { tone: 'muted', text: offlineText(reason) };
 }
 
 function fmtBytes(n) {
@@ -581,6 +587,7 @@ return baseclass.extend({
 	fmtPonMode: fmtPonMode,
 	fmtUptime: fmtUptime,
 	fmtOnuState: fmtOnuState,
+	offlineText: offlineText,
 	fmtBytes: fmtBytes,
 	pill: pill,
 	upstreamPath: upstreamPath,

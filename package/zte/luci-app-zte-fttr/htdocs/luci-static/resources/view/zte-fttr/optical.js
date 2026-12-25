@@ -107,8 +107,7 @@ return view.extend({
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '供电电压 Vcc'), E('div', { 'class': 'zfttr-stat-v' }, fmtNum(olt.vcc_v, 3, ' V')) ]),
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '从光猫上行路径'), E('div', { 'class': 'zfttr-stat-v' }, fttrEnabled ? api.pill(upPath.tone, upPath.text) : '--') ]),
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '重启保护触发'), E('div', { 'class': 'zfttr-stat-v' }, fttrEnabled ? api.hwGuardTrips(olt) : '--') ]),
-					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '上行 BIP 误码 / 相位重锁'), E('div', { 'class': 'zfttr-stat-v' }, fttrEnabled ? ((olt.bip_errors || 0) + ' / ' + (olt.relocks || 0) + ' 次') : '--') ]),
-					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '流氓常发光检测'), E('div', { 'class': 'zfttr-stat-v' }, !fttrEnabled ? '--' : (olt.rogue_alarm ? ('告警 (ONU #' + olt.rogue_slot + ')') : '正常')) ])
+					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '上行 BIP 误码 / 相位重锁'), E('div', { 'class': 'zfttr-stat-v' }, fttrEnabled ? ((olt.bip_errors || 0) + ' / ' + (olt.relocks || 0) + ' 次') : '--') ])
 				])
 			]),
 			E('div', { 'class': 'zfttr-card' }, [

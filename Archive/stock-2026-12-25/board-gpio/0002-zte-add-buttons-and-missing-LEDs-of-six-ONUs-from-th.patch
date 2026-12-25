@@ -1,0 +1,441 @@
+From e17e11c3468d15c0d06421cc9612cf015a75c78d Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:47:20 +0800
+Subject: [PATCH] zte: add buttons and missing LEDs of six ONUs from the stock
+ board table
+
+The reset button of these units did nothing. The stock kernel has a GPIO table
+for every board ID; take the entries our dts files do not have yet:
+
+ - F7015MV3, F7015TV3: reset, power and LOS LED
+ - F7615MV3: reset, WPS, phone LED
+ - F7615UV3b: reset, WPS, power, PON, LOS, WLAN, USB and phone LED
+ - G7611V2, G7715V5: reset, WPS, WLAN. The restore key is gpio1.9 on both, as
+   on G7615AV5; gpio0.0 is the WPS key there.
+
+Not tried on the units. F7015UV3b is in none of the tables and stays as it is.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../boot/dts/zte/zx279133-zte-f7015mv3.dts    | 36 ++++++++
+ .../boot/dts/zte/zx279133-zte-f7015tv3.dts    | 37 +++++++-
+ .../boot/dts/zte/zx279133-zte-f7615mv3.dts    | 31 ++++++-
+ .../boot/dts/zte/zx279133-zte-f7615uv3b.dts   | 90 +++++++++++++++++--
+ .../boot/dts/zte/zx279133-zte-g7611v2.dts     | 27 ++++++
+ .../boot/dts/zte/zx279133-zte-g7715v5.dts     | 27 ++++++
+ 6 files changed, 240 insertions(+), 8 deletions(-)
+
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015mv3.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015mv3.dts
+index 9125fc46da..88d6ada0a0 100644
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015mv3.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015mv3.dts
+@@ -39,9 +39,12 @@
+  *              * Front-panel LEDs: LAN1..4 (gpio4.2..gpio4.5, active-low; OEM log
+  *                confirms gpio 67..69 init) and PON (gpio3.14, active-low) wired
+  *                as candidate GPIOs matching non-Wi-Fi F7005/F7015 family.
++ *                Power (gpio2.6), LOS (gpio4.0) and the reset button (gpio0.4)
++ *                come from the OEM kernel board table (vid=2).
+  */
+ /dts-v1/;
+ 
++#include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
+ #include "zx279133-xgpon-onu.dtsi"
+ 
+@@ -49,9 +52,31 @@
+ 	model = "ZTE ZXHN F7015MV3";
+ 	compatible = "zte,f7015mv3", "zte,zxhn-f7015mv3", "zte,zx279133";
+ 
++	aliases {
++		led-boot = &led_power;
++		led-failsafe = &led_power;
++		led-running = &led_power;
++		led-upgrade = &led_power;
++	};
++
+ 	leds {
+ 		compatible = "gpio-leds";
+ 
++		/* Power and LOS: OEM kernel board table (vid=2), as on F7005MV3. */
++		led_power: led-power {
++			function = LED_FUNCTION_POWER;
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&gpio2 6 GPIO_ACTIVE_LOW>;
++			default-state = "on";
++		};
++
++		led-los {
++			function = "los";
++			color = <LED_COLOR_ID_RED>;
++			gpios = <&gpio4 0 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
+ 		/* Candidate: homologous with non-Wi-Fi F7005/F7015 family */
+ 		led-pon {
+ 			function = "pon";
+@@ -90,6 +115,17 @@
+ 		};
+ 	};
+ 
++	keys {
++		compatible = "gpio-keys";
++
++		button-reset {
++			label = "reset";
++			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++			debounce-interval = <60>;
++		};
++	};
++
+ 	reserved-memory {
+ 		/*
+ 		 * Non-Wi-Fi ONU: no woe_ddr_reserved @ 0x93000000.
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015tv3.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015tv3.dts
+index b003d82f1f..a4ccc56371 100644
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015tv3.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015tv3.dts
+@@ -6,7 +6,8 @@
+  *
+  * The four LAN LED GPIOs were individually checked on the device. The PON
+  * LED uses the F7005MV3 GPIO; the panel PON LED lights after registration.
+- * LOS, Internet, POTS and power LED GPIOs have not been independently mapped.
++ * Power LED, LOS LED and reset button come from the OEM kernel board table
++ * (vid=1); they, Internet and POTS have not been checked on the device.
+  * POTS is not supported by the open-source driver stack.
+  *
+  * The factory "parameter tags" partition is 4 MiB, not 2 MiB as on the
+@@ -15,6 +16,7 @@
+  */
+ /dts-v1/;
+ 
++#include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
+ #include "zx279133-xgpon-onu.dtsi"
+ 
+@@ -22,6 +24,13 @@
+ 	model = "ZTE ZXHN F7015TV3";
+ 	compatible = "zte,f7015tv3", "zte,zxhn-f7015tv3", "zte,zx279133";
+ 
++	aliases {
++		led-boot = &led_power;
++		led-failsafe = &led_power;
++		led-running = &led_power;
++		led-upgrade = &led_power;
++	};
++
+ 	reserved-memory {
+ 		/* OEM EL3 Secure Monitor / PSCI, patch=9ff70000. */
+ 		secmon_reserved: buffer@9ff70000 {
+@@ -33,6 +42,21 @@
+ 	leds {
+ 		compatible = "gpio-leds";
+ 
++		/* Power and LOS: OEM kernel board table (vid=1), as on F7005MV3. */
++		led_power: led-power {
++			function = LED_FUNCTION_POWER;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio2 6 GPIO_ACTIVE_LOW>;
++			default-state = "on";
++		};
++
++		led-los {
++			function = "los";
++			color = <LED_COLOR_ID_RED>;
++			gpios = <&gpio4 0 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
+ 		led-pon {
+ 			function = "pon";
+ 			color = <LED_COLOR_ID_BLUE>;
+@@ -68,6 +92,17 @@
+ 			default-state = "off";
+ 		};
+ 	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		button-reset {
++			label = "reset";
++			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++			debounce-interval = <60>;
++		};
++	};
+ };
+ 
+ /* OEM vid=1 pad settings for optical I2C and PON burst enable. */
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615mv3.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615mv3.dts
+index 2bde2d201c..6d9195e223 100644
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615mv3.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615mv3.dts
+@@ -52,8 +52,9 @@
+  *                (HW V3.0, vid=29, GitHub Issue #410). Candidate LAN1..LAN4
+  *                LEDs (gpio4.2..gpio4.5, active-low, homologous with F7615UV3b
+  *                & bspdriver.ko:mux_config_lanled) remain pending visual
+- *                verification; reset/WPS buttons remain omitted until probed
+- *                on live hardware.
++ *                verification; the reset (gpio0.0) and WPS (gpio1.14) buttons
++ *                and the phone LED (gpio0.4) come from the OEM kernel board
++ *                table (vid=29), whose other LED entries match the live tests.
+  *              * Critical GPIO / pinctrl exclusions (do NOT export/drive via
+  *                sysfs when probing LEDs): gpio0.8 (520, 2.5G PHY reset),
+  *                gpio0.9/0.10 (521/522, pon_i2c SCL/SDA), gpio0.14 (526,
+@@ -65,6 +66,7 @@
+ /dts-v1/;
+ 
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
+ #include "zx279133-xgpon-onu.dtsi"
+ 
+@@ -184,6 +186,31 @@
+ 			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
++
++		led-phone {
++			color = <LED_COLOR_ID_GREEN>;
++			function = "phone";
++			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		button-reset {
++			label = "reset";
++			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++			debounce-interval = <60>;
++		};
++
++		button-wps {
++			label = "wps";
++			gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_WPS_BUTTON>;
++			debounce-interval = <60>;
++		};
+ 	};
+ 
+ 	reserved-memory {
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts
+index 18d5cd52c8..b04f5db679 100644
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7615uv3b.dts
+@@ -42,12 +42,14 @@
+  *              * FTTR downstream optical port (OEM netdev "mini-olt"): no
+  *                open-source mini-OLT driver in ZWRT; omitted without
+  *                placeholder bindings.
+- *              * Front-panel status LEDs / buttons: LAN1..LAN4 socket LEDs are
+- *                verified on gpio4.2..gpio4.5 (active-low); PON/LOS/WLAN lamps
+- *                are not wired on this GPIO bank and remain untouched.
++ *  - LEDs / buttons: LAN1..LAN4 socket LEDs are verified on gpio4.2..gpio4.5
++ *              (active-low). The other LEDs and both buttons come from the OEM
++ *              kernel board table (vid=63 and vid=127), not yet checked on a
++ *              unit. Same map as F7615MV30, but without a WPS LED.
+  */
+ /dts-v1/;
+ 
++#include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
+ #include "zx279133-xgpon-onu.dtsi"
+ 
+@@ -56,12 +58,18 @@
+ 	compatible = "zte,f7615uv3b", "zte,zxhn-f7615uv3b", "zte,f7615uv3",
+ 		     "zte,zx279133";
+ 
++	aliases {
++		led-boot = &led_power;
++		led-failsafe = &led_power;
++		led-running = &led_power;
++		led-upgrade = &led_power;
++	};
++
+ 	/*
+ 	 * Front-panel Ethernet socket LEDs (verified on hardware, PR #123).
+ 	 * Plain SoC GPIOs on bank 4 wired active-low (gpio4.2..gpio4.5 ->
+ 	 * LAN1..LAN4); bound automatically to lan1..lan4 by /etc/board.d/01_leds.
+-	 * PON, LOS and WLAN lamps are not reachable on this bank and retain
+-	 * their power-on state.
++	 * The other LEDs are taken from the OEM board table (vid=63/127).
+ 	 */
+ 	leds {
+ 		compatible = "gpio-leds";
+@@ -93,6 +101,78 @@
+ 			gpios = <&gpio4 5 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
++
++		led_power: led-power {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_POWER;
++			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
++			default-state = "on";
++		};
++
++		led-pon {
++			color = <LED_COLOR_ID_GREEN>;
++			function = "pon";
++			gpios = <&gpio1 7 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-los {
++			color = <LED_COLOR_ID_RED>;
++			function = "los";
++			gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-wlan {
++			color = <LED_COLOR_ID_GREEN>;
++			function = LED_FUNCTION_WLAN;
++			gpios = <&gpio0 2 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "phy0tpt";
++			default-state = "off";
++		};
++
++		led-usb1 {
++			color = <LED_COLOR_ID_GREEN>;
++			function = "usb1";
++			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "usbport";
++			trigger-sources = <&usb3_port1>;
++			default-state = "off";
++		};
++
++		led-usb2 {
++			color = <LED_COLOR_ID_GREEN>;
++			function = "usb2";
++			gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "usbport";
++			trigger-sources = <&usb2_port1>;
++			default-state = "off";
++		};
++
++		led-phone {
++			color = <LED_COLOR_ID_GREEN>;
++			function = "phone";
++			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		button-reset {
++			label = "reset";
++			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++			debounce-interval = <60>;
++		};
++
++		button-wps {
++			label = "wps";
++			gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_WPS_BUTTON>;
++			debounce-interval = <60>;
++		};
+ 	};
+ 
+ 	reserved-memory {
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7611v2.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7611v2.dts
+index 90085dac94..dd0b14929b 100644
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7611v2.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7611v2.dts
+@@ -5,6 +5,7 @@
+  */
+ /dts-v1/;
+ 
++#include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
+ #include "zx279133-xgpon-onu.dtsi"
+ 
+@@ -96,6 +97,32 @@
+ 		};
+ 	};
+ 
++	/* OEM kernel board table (vid=81): KEY_RESTORE, WPS_SW and WLAN_SW. */
++	keys {
++		compatible = "gpio-keys";
++
++		button-reset {
++			label = "reset";
++			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++			debounce-interval = <60>;
++		};
++
++		button-wps {
++			label = "wps";
++			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_WPS_BUTTON>;
++			debounce-interval = <60>;
++		};
++
++		button-wlan {
++			label = "wlan";
++			gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RFKILL>;
++			debounce-interval = <60>;
++		};
++	};
++
+ 	reserved-memory {
+ 		/*
+ 		 * Wi-Fi WOE offload window. OEM dmesg shows WIFI_RESERVED_TOTAL
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7715v5.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7715v5.dts
+index e6305a7fc2..9d0affd166 100644
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7715v5.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7715v5.dts
+@@ -13,6 +13,7 @@
+ /dts-v1/;
+ 
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
+ #include "zx279133.dtsi"
+ 
+@@ -230,6 +231,32 @@
+ 		};
+ 	};
+ 
++	/* OEM kernel board table (vid=115): KEY_RESTORE, WPS_SW and WLAN_SW. */
++	keys {
++		compatible = "gpio-keys";
++
++		button-reset {
++			label = "reset";
++			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++			debounce-interval = <60>;
++		};
++
++		button-wps {
++			label = "wps";
++			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_WPS_BUTTON>;
++			debounce-interval = <60>;
++		};
++
++		button-wlan {
++			label = "wlan";
++			gpios = <&gpio3 3 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RFKILL>;
++			debounce-interval = <60>;
++		};
++	};
++
+ 	soc {
+ 		/*
+ 		 * Vendor-neutral hardware metadata fallback for zte-pon-tools.
+-- 
+2.53.0.windows.2
+

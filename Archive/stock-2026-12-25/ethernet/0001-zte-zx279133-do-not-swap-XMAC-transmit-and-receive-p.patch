@@ -1,0 +1,58 @@
+From eef75b3836ec4c85f3672d1a820ebaeb51e5b5ac Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:56:38 +0800
+Subject: [PATCH] zte: zx279133: do not swap XMAC transmit and receive pause
+
+TFE and the pause time are for the pause frames the XMAC sends, RX_FLOW
+makes it honor the received ones. The driver had the two the other way
+round. No port advertises pause now, so nothing changes for a link.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../330-net-zx279133-npu-datapath.patch            | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/target/linux/zte/patches-7.3/330-net-zx279133-npu-datapath.patch b/target/linux/zte/patches-7.3/330-net-zx279133-npu-datapath.patch
+index 9a19ef765a..903fb1524d 100644
+--- a/target/linux/zte/patches-7.3/330-net-zx279133-npu-datapath.patch
++++ b/target/linux/zte/patches-7.3/330-net-zx279133-npu-datapath.patch
+@@ -2304,10 +2304,10 @@ Subject: [PATCH] net: zte: add ZX279133 NPPT IDM DMA, XMAC/SMAC, TM and DT multi
+ +}
+ +
+ +/*
+-+ * Vendor xmac_flow_send_ctrl_set(): TFE (id 34, +0x1c0 bit1) honors
+-+ * received pause; PT (id 35, +0x1c0[31:16]) is pause_time; RX_FLOW
+-+ * (id 37, +0x240 bit0) generates pause. phylink rx_pause maps to TFE
+-+ * and tx_pause maps to RX_FLOW.
+++ * Vendor xmac_flow_send_ctrl_set(): TFE (id 34, +0x1c0 bit1) generates
+++ * pause; PT (id 35, +0x1c0[31:16]) is the pause_time it sends; RX_FLOW
+++ * (id 37, +0x240 bit0) honors received pause. phylink tx_pause maps to
+++ * TFE and rx_pause maps to RX_FLOW.
+ + */
+ +static void zx279133_xmac_set_pause(struct zx279133_eth *eth,
+ +				    bool tx_pause, bool rx_pause)
+@@ -2316,18 +2316,18 @@ Subject: [PATCH] net: zte: add ZX279133 NPPT IDM DMA, XMAC/SMAC, TM and DT multi
+ +	u32 flow;
+ +
+ +	flow = readl(xmac + ZX279133_XMAC_FLOW_CTRL);
+-+	if (rx_pause)
+++	if (tx_pause)
+ +		flow |= ZX279133_XMAC_TFE;
+ +	else
+ +		flow &= ~ZX279133_XMAC_TFE;
+ +	flow &= ~ZX279133_XMAC_PT_MASK;
+-+	if (tx_pause || rx_pause)
+++	if (tx_pause)
+ +		flow |= FIELD_PREP(ZX279133_XMAC_PT_MASK,
+ +				  ZX279133_XMAC_PAUSE_TIME);
+ +	writel(flow, xmac + ZX279133_XMAC_FLOW_CTRL);
+ +
+ +	flow = readl(xmac + ZX279133_XMAC_RX_FLOW);
+-+	if (tx_pause)
+++	if (rx_pause)
+ +		flow |= ZX279133_XMAC_RX_FLOW_EN;
+ +	else
+ +		flow &= ~ZX279133_XMAC_RX_FLOW_EN;
+-- 
+2.53.0.windows.2
+

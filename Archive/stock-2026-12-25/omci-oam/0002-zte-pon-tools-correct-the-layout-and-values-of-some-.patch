@@ -1,0 +1,295 @@
+From 6c5e4b3af83a21ec539d60cf7af15571613de538 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 06:06:57 +0800
+Subject: [PATCH 2/8] zte-pon-tools: correct the layout and values of some OMCI
+ MEs
+
+As the stock firmware has them:
+- ME 65529 is the capability of the ONU (operator, version, type, power
+  control), not a second place for the LOID. Add ME 65457, the same for
+  China Unicom.
+- LOID and password (ONU-G 10-13, ME 65530) are answered to a Get, but no
+  longer part of the MIB upload.
+- ME 277: add the attributes 4, 5 and 13-16, and number the priorities of
+  the queues in the right direction.
+- ME 133: add attribute 3, 11 is read-only, there is no 12.
+- ME 329: the related IP host is 0, attribute 5 is 0xffff.
+
+A Set with attributes behind the last one we know is no longer refused as a
+whole: the known ones are set.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ package/zte/zte-pon-tools/src/fttr_event.h    |  2 +-
+ package/zte/zte-pon-tools/src/omci_mib.c      | 81 ++++++++++++-------
+ package/zte/zte-pon-tools/src/ponctl.c        |  1 -
+ package/zte/zte-pon-tools/src/uci_cfg.c       |  3 +-
+ .../zte-pon-tools/tests/test_omci_redact.c    |  3 +-
+ 5 files changed, 58 insertions(+), 32 deletions(-)
+
+diff --git a/package/zte/zte-pon-tools/src/fttr_event.h b/package/zte/zte-pon-tools/src/fttr_event.h
+index 84b9e5c142..4ce6ce014a 100644
+--- a/package/zte/zte-pon-tools/src/fttr_event.h
++++ b/package/zte/zte-pon-tools/src/fttr_event.h
+@@ -16,7 +16,7 @@
+  *   OLT_EQUIPMENT_ID=<OLT-G id>     AUTH_STATUS=1|0
+  * The state file holds the same KEY=VALUE lines. All values are limited to
+  * [A-Za-z0-9._:-] and OLT_EQUIPMENT_ID to 20 bytes. AUTH_STATUS=1 when the
+- * OLT reported authentication OK (ME 256 attr 12 / ME 65530 / ME 65529 = 1)
++ * OLT reported authentication OK (ME 256 attr 12 / ME 65530 = 1)
+  * or never reported it; 0 for any other value, and always 0 on fttr_down.
+  */
+ #ifndef ZTE_FTTR_EVENT_H
+diff --git a/package/zte/zte-pon-tools/src/omci_mib.c b/package/zte/zte-pon-tools/src/omci_mib.c
+index 6b0e2c861a..81e6d3d180 100644
+--- a/package/zte/zte-pon-tools/src/omci_mib.c
++++ b/package/zte/zte-pon-tools/src/omci_mib.c
+@@ -88,6 +88,7 @@ struct me_spec {
+ #define A_RO_DEF1(i, b0)	{ (i), 1,   false, false, true,  CREATE_NONE, 0, {(b0),0,0,0}, 1 }
+ #define A_RW_DEF1(i, b0)	{ (i), 1,   true,  false, true,  CREATE_NONE, 0, {(b0),0,0,0}, 1 }
+ #define A_RO_RT(i, l)		{ (i), (l), false, false, false, CREATE_NONE, 0, {0}, 0 }
++#define A_RW_RT(i, l)		{ (i), (l), true,  false, false, CREATE_NONE, 0, {0}, 0 }
+ #define A_TBL_RO(i, rlen)	{ (i), (rlen), false, true, false, CREATE_NONE, 0, {0}, 0 }
+ #define A_TBL_RW(i, rlen)	{ (i), (rlen), true,  true, false, CREATE_NONE, 0, {0}, 0 }
+ #define A_END			{ 0, 0, false, false, false, CREATE_NONE, 0, {0}, 0 }
+@@ -154,8 +155,8 @@ static const struct me_spec g_me_specs[] = {
+ 	{ 131, ORIGIN_ONU, ACTS_ONU_RW,
+ 	  { A_RW(1,4), A_RW(2,20), A_RW(3,14), A_RW(4,14), A_END } },
+ 	{ 133, ORIGIN_ONU, ACTS_ONU_RW,
+-	  { A_RW(1,2), A_RW(2,2), A_RW(4,2), A_RW(5,2), A_RW(6,2), A_RW(7,2),
+-	    A_RW(8,2), A_RW(9,2), A_RW(10,2), A_RW(11,2), A_RO(12,1), A_END } },
++	  { A_RW(1,2), A_RW(2,2), A_RW(3,2), A_RW(4,2), A_RW(5,2), A_RW(6,2),
++	    A_RW(7,2), A_RW(8,2), A_RW(9,2), A_RW(10,2), A_RO(11,2), A_END } },
+ 	{ 134, ORIGIN_ONU, ACTS_ONU_RW,
+ 	  { A_RW(1,1), A_RO(2,6), A_RW(3,25), A_RW(4,4), A_RW(5,4), A_RW(6,4),
+ 	    A_RW(7,4), A_RW(8,4), A_RO(9,4), A_RO(10,4), A_RO(11,4), A_RO(12,4),
+@@ -169,8 +170,8 @@ static const struct me_spec g_me_specs[] = {
+ 	{ 256, ORIGIN_ONU,
+ 	  ACTS_ONU_RW | ACT_BIT(OMCI_ACT_SYNC_TIME) | ACT_BIT(OMCI_ACT_REBOOT) | ACT_BIT(OMCI_ACT_TEST),
+ 	  { A_RO(1,4), A_RO(2,14), A_RO(3,8), A_RO(4,1), A_RO(5,1), A_RW(6,1),
+-	    A_RW(7,1), A_RO(8,1), A_RO(9,1), A_RO(10,24), A_RO(11,12),
+-	    A_RW(12,1), A_RO(13,2), A_END } },
++	    A_RW(7,1), A_RO(8,1), A_RO(9,1), A_RO_RT(10,24), A_RO_RT(11,12),
++	    A_RW_RT(12,1), A_RO_RT(13,2), A_END } },
+ 	{ 257, ORIGIN_ONU, ACTS_ONU_RW,
+ 	  { A_RO(1,20), A_RO(2,1), A_RO(3,2), A_RO(4,1), A_RW(5,1), A_RO(6,2),
+ 	    A_RO(7,1), A_RO(8,1), A_RO(9,2), A_RO(10,4), A_RO(11,2), A_RW(12,1),
+@@ -205,8 +206,9 @@ static const struct me_spec g_me_specs[] = {
+ 	  { A_RO(1,1), A_RW_REQ(2,2,0), A_RO_RT(3,4), A_END } },
+ 	{ 277, ORIGIN_ONU, ACTS_ONU_RW,
+ 	  { A_RO(1,1), A_RO_DEF2(2,0xff,0xff), A_RW_DEF2(3,0x00,0x04),
+-	    A_RW(6,4), A_RW(7,2), A_RW_DEF1(8,1), A_RW(9,2), A_RW(10,4),
+-	    A_RW_DEF2(11,0xff,0xff), A_RW(12,2), A_END } },
++	    A_RW(4,2), A_RW(5,2), A_RW(6,4), A_RW(7,2), A_RW_DEF1(8,1), A_RW(9,2),
++	    A_RW(10,4), A_RW_DEF2(11,0xff,0xff), A_RW(12,2), A_RW(13,8),
++	    A_RW_DEF2(14,0xff,0xff), A_RW_DEF1(15,9), A_RW(16,1), A_END } },
+ 	{ 278, ORIGIN_ONU, ACTS_ONU_RW,
+ 	  { A_RW(1,2), A_RO(2,2), A_RW_DEF1(3,1), A_RW(4,1), A_END } },
+ 	{ 280, ORIGIN_OLT, ACTS_OLT_RW,
+@@ -248,7 +250,7 @@ static const struct me_spec g_me_specs[] = {
+ 	    A_RO_RT(6,4), A_RO_RT(7,4), A_RO_RT(8,4), A_RO_RT(9,4), A_RO_RT(10,4),
+ 	    A_RO_RT(11,4), A_RO_RT(12,4), A_RO_RT(13,4), A_RO_RT(14,4), A_END } },
+ 	{ 329, ORIGIN_ONU, ACTS_ONU_RW,
+-	  { A_RW(1,1), A_RO(2,1), A_RW(3,25), A_RW_DEF2(4,0xff,0xff), A_RO(5,2), A_END } },
++	  { A_RW(1,1), A_RO(2,1), A_RW(3,25), A_RW(4,2), A_RO_DEF2(5,0xff,0xff), A_END } },
+ 	{ 332, ORIGIN_ONU, ACTS_ONU_RW | ACT_BIT(OMCI_ACT_GET_NEXT),
+ 	  { A_RW(1,16), A_TBL_RW(2,17), A_RW(3,1), A_RO_DEF1(4,1),
+ 	    A_TBL_RO(5,16), A_TBL_RO(6,16), A_TBL_RW(7,17), A_RW(8,1),
+@@ -283,10 +285,14 @@ static const struct me_spec g_me_specs[] = {
+ 	{ 453, ORIGIN_OLT, ACTS_PM,
+ 	  { A_RO(1,1), A_RW_REQ(2,2,0), A_RO_RT(3,8), A_RO_RT(4,8),
+ 	    A_RO_RT(5,8), A_RO_RT(6,8), A_RO_RT(7,2), A_END } },
+-	{ 65529, ORIGIN_ONU, ACTS_ONU_RW,
+-	  { A_RW(1,4), A_RW(2,24), A_RW(3,16), A_RW(4,1), A_END } },
++	/* ME 65457 / 65529: capability of a China Unicom / China Telecom ONU */
++	{ 65457, ORIGIN_ONU, ACTS_GET,
++	  { A_RO(1,4), A_RO(2,1), A_RO(3,1), A_RO(4,1), A_END } },
++	{ 65529, ORIGIN_ONU, ACTS_GET,
++	  { A_RO(1,4), A_RO(2,1), A_RO(3,1), A_RO(4,1), A_END } },
++	/* As ONU-G 10-13: the LOID is for a Get only, not in the MIB upload */
+ 	{ 65530, ORIGIN_ONU, ACTS_ONU_RW,
+-	  { A_RO(1,4), A_RO(2,24), A_RO(3,12), A_RW(4,1), A_END } },
++	  { A_RO_RT(1,4), A_RO_RT(2,24), A_RO_RT(3,12), A_RW_RT(4,1), A_END } },
+ };
+ 
+ static inline uint16_t get_be16(const uint8_t *p)
+@@ -577,9 +583,8 @@ static void set_ascii(struct zte_omci_me *e, uint8_t idx, const char *s)
+  * FTTR slave locally (pon.main.fttr_slave '1', default '0'): any OLT can send
+  * that equipment ID, and the carrier LOID must never be swapped on its word
+  * alone. A master that checks the LOID sends OLT-G before it asks, so with
+- * fttr_slave on it never sees the carrier LOID. One in the default legacy mode
+- * sends OLT-G only after the first MIB upload of a session: that upload still
+- * carries the configured carrier LOID, which the master ignores.
++ * fttr_slave on it never sees the carrier LOID. The MIB upload does not carry
++ * the LOID at all.
+  */
+ static bool use_fttr_loid(const struct zte_pond_ctx *ctx)
+ {
+@@ -596,7 +601,7 @@ static const char *report_loid_passwd(const struct zte_pond_ctx *ctx)
+ 	return use_fttr_loid(ctx) ? ctx->cfg.fttr_loid_passwd : ctx->cfg.loid_passwd;
+ }
+ 
+-/* ONU-G 10/11, ME 65529 2/3 and ME 65530 2/3 */
++/* ONU-G 10/11 and ME 65530 2/3 */
+ static void refresh_loid_attrs(struct zte_pond_ctx *ctx)
+ {
+ 	struct zte_omci_me *e;
+@@ -606,11 +611,6 @@ static void refresh_loid_attrs(struct zte_pond_ctx *ctx)
+ 		set_ascii(e, 10, report_loid(ctx));
+ 		set_ascii(e, 11, report_loid_passwd(ctx));
+ 	}
+-	e = mib_find(ctx, 65529, 0U);
+-	if (e) {
+-		set_ascii(e, 2, report_loid(ctx));
+-		set_ascii(e, 3, report_loid_passwd(ctx));
+-	}
+ 	e = mib_find(ctx, 65530, 0U);
+ 	if (e) {
+ 		set_ascii(e, 2, report_loid(ctx));
+@@ -1392,6 +1392,15 @@ static inline bool omci_enh_sec_active(const struct zte_pond_ctx *ctx)
+ 	       ctx->cfg.pon_mode != ZTE_PON_MODE_GPON;
+ }
+ 
++/* ME 277 attribute 13: four thresholds, the values of the stock firmware */
++static void set_drop_thresholds(struct zte_omci_me *e)
++{
++	static const uint8_t thr[8] = { 0, 32, 0, 32, 0, 32, 0, 32 };
++
++	if (e)
++		memcpy(e->attrs[13].val, thr, sizeof(thr));
++}
++
+ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
+ {
+ 	struct zte_omci_me *e;
+@@ -1538,15 +1547,17 @@ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
+ 			uint16_t up_q = (uint16_t)(0x8000U | ((tc - 1U) * 8U + i));
+ 
+ 			e = mib_instantiate(ctx, find_me_spec(277), up_q, false);
+-			set_u32(e, 6, ((uint32_t)tcont_id << 16) | (uint16_t)(7U - i));
++			set_u32(e, 6, ((uint32_t)tcont_id << 16) | i);
+ 			set_u16(e, 7, tcont_id);
++			set_drop_thresholds(e);
+ 		}
+ 	}
+ 	for (i = 0; i < 8; i++) {
+ 		uint16_t dn_q = (uint16_t)i;
+ 
+ 		e = mib_instantiate(ctx, find_me_spec(277), dn_q, false);
+-		set_u32(e, 6, (0x0101UL << 16) | (uint16_t)(7U - i));
++		set_u32(e, 6, (0x0101UL << 16) | i);
++		set_drop_thresholds(e);
+ 	}
+ 
+ 	/* ME 134: IP Host Config Data */
+@@ -1593,14 +1604,21 @@ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
+ 		}
+ 	}
+ 
+-	/* ME 65529 & ME 65530: CTC Extended ONU Info & LOID Auth */
++	/* ME 65457 & ME 65529: version 0, ONU type HGU, TX power control 2 */
++	e = mib_instantiate(ctx, find_me_spec(65457), 0U, false);
++	if (e) {
++		memcpy(e->attrs[1].val, "\0CUC", 4);
++		set_u8(e, 3, 1U);
++		set_u8(e, 4, 2U);
++	}
+ 	e = mib_instantiate(ctx, find_me_spec(65529), 0U, false);
+ 	if (e) {
+ 		memcpy(e->attrs[1].val, op_id, 4);
+-		set_ascii(e, 2, report_loid(ctx));
+-		set_ascii(e, 3, report_loid_passwd(ctx));
++		set_u8(e, 3, 1U);
++		set_u8(e, 4, 2U);
+ 	}
+ 
++	/* ME 65530: CTC LOID authentication */
+ 	e = mib_instantiate(ctx, find_me_spec(65530), 0U, false);
+ 	if (e) {
+ 		memcpy(e->attrs[1].val, op_id, 4);
+@@ -2438,7 +2456,7 @@ static int omci_execute_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
+ 
+ 	case OMCI_ACT_SET: {
+ 		struct zte_omci_me *e = mib_find_aliased(ctx, class_id, entity_id);
+-		uint16_t mask;
++		uint16_t mask, known = 0xffffU;
+ 		const uint8_t *content;
+ 		size_t content_len, off = 0;
+ 		bool run_esc_s1 = false, run_esc_s2 = false;
+@@ -2474,6 +2492,16 @@ static int omci_execute_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
+ 			return 0;
+ 		}
+ 
++		/*
++		 * Attributes of a newer G.988 edition that follow the last one
++		 * we know: leave them out. The length of an unknown attribute
++		 * in between is not known, so that stays an error.
++		 */
++		for (idx = ZTE_MAX_ATTRS; idx > 0U && !e->attrs[idx].present; idx--)
++			known = (uint16_t)(known << 1);
++		if (mask & known)
++			mask &= known;
++
+ 		/* Pass 1: validate attribute bounds */
+ 		for (idx = 1U; idx <= ZTE_MAX_ATTRS; idx++) {
+ 			struct zte_omci_attr *a;
+@@ -2547,8 +2575,7 @@ static int omci_execute_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
+ 								   sizeof(ctx->olt_version));
+ 				}
+ 				if ((class_id == 256 && idx == 12U) ||
+-				    (class_id == 65530 && idx == 4U) ||
+-				    (class_id == 65529 && idx == 4U)) {
++				    (class_id == 65530 && idx == 4U)) {
+ 					ctx->auth_status = (int)v[0];
+ 					ctx->auth_status_dirty = true;
+ 					zte_pond_log_event_prio(
+diff --git a/package/zte/zte-pon-tools/src/ponctl.c b/package/zte/zte-pon-tools/src/ponctl.c
+index 50e810a758..eddebdf946 100644
+--- a/package/zte/zte-pon-tools/src/ponctl.c
++++ b/package/zte/zte-pon-tools/src/ponctl.c
+@@ -1961,7 +1961,6 @@ static uint16_t omci_loid_pw_bit(uint16_t class_id)
+ {
+ 	switch (class_id) {
+ 	case 256U:	return 0x0020U;	/* ONU-G attribute 11 */
+-	case 65529U:
+ 	case 65530U:	return 0x2000U;	/* CTC, attribute 3 */
+ 	default:	return 0U;
+ 	}
+diff --git a/package/zte/zte-pon-tools/src/uci_cfg.c b/package/zte/zte-pon-tools/src/uci_cfg.c
+index 37c9033b29..6c1cb5dba9 100644
+--- a/package/zte/zte-pon-tools/src/uci_cfg.c
++++ b/package/zte/zte-pon-tools/src/uci_cfg.c
+@@ -791,7 +791,8 @@ const char *zte_omci_me_name(uint16_t class_id)
+ 	case 310: return "MulticastSubscriberConfigInfo";
+ 	case 329: return "VirtualEthernetInterfacePoint";
+ 	case 332: return "EnhancedSecurityControl";
+-	case 65529: return "CTC_ExtONUAuth";
++	case 65457: return "CUC_ONUCapability";
++	case 65529: return "CTC_ONUCapability";
+ 	case 65530: return "CTC_LOIDAuth";
+ 	default: return "ME";
+ 	}
+diff --git a/package/zte/zte-pon-tools/tests/test_omci_redact.c b/package/zte/zte-pon-tools/tests/test_omci_redact.c
+index eb90dcfbbb..7bed5b0584 100644
+--- a/package/zte/zte-pon-tools/tests/test_omci_redact.c
++++ b/package/zte/zte-pon-tools/tests/test_omci_redact.c
+@@ -59,7 +59,6 @@ static void test_get(void)
+ 		uint16_t me, loid, pw;
+ 	} t[] = {
+ 		{ 256U, 0x0040U, 0x0020U },
+-		{ 65529U, 0x4000U, 0x2000U },
+ 		{ 65530U, 0x4000U, 0x2000U },
+ 	};
+ 
+@@ -89,7 +88,7 @@ static void test_get(void)
+ 
+ static void test_set_avc(void)
+ {
+-	frame(0x48U, 0x0aU, 65529U);
++	frame(0x48U, 0x0aU, 65530U);
+ 	be16(8U, 0x2000U);
+ 	memcpy(&e.pdu[10], PW, 12U);
+ 	expect(10U);
+-- 
+2.53.0.windows.2
+

@@ -53,20 +53,24 @@ ZWRT v4.0（`next` 主线）围绕 **L1 `nf_flow_table` → L2 `fnoffload.ko` �
 | **`zfp-pppoe`** / **`zfp-onu`** | Zone G (`5304..5315`) + Zone E1 (`8908..8943`) | PPPoE 与直连 ONU 光口硬件封解包、OMCI VLAN 翻译卸载及 `8` 槽 `SPA_ONU_MAC` 协同 | 全机型 / 直连光猫按需启用 |
 | **`zfp-x2g5`** | Zone G (`5324..5355`) + Zone E2A (`11124..11135`, `11164..11179`) | `ZX279201` 伴随桥 10GBASE-R `UNI57` 2.5G 网口硬件卸载（保留 `RXHASH` + SSCH Port 4 整形） | 仅 `ZX279201` 伴随桥机型启用；其余 `IDLE` |
 | **`zfp-l2b`** / **`zfp-l2b-epon`** / **`zfp-l2b-wifi`** | Zone G (`5356..5639`) + Zone E2A (`11100..11123`) | 纯二层透明光桥、LAN↔LAN、无标签 EPON 桥及有线↔无线二层单播硬件快转（含 STP 转发态防环守卫） | 按桥接拓扑动态加载；纯 L3 模式自动擦回 `IDLE` |
-| **`zfp-woe-mtk`** / **`zfp-woe-qca`** | Zone G (`5640..5715`) + Zone E2A (`10876..11099`) | 0-CPU WOE 无线硬件卸载互斥覆盖区：MT7916（`mt76` 16B 描述符）与 QCN9224/6224（`ath12k` 32B 描述符） | 按无线芯片互斥加载；`0-WOE` 无无线机型 0 槽 `IDLE` |
+| **`zfp-woe-mtk`** / **`zfp-woe-qca`** | Zone G (`5640..5715`) + Zone E2A (`10876..11099`) | 0-CPU WOE 无线硬件卸载互斥覆盖区：MT7916（`mt76` 16B 描述符）、QCN9224/6224（`ath12k` 32B 描述符）与 MT7993（`mt76` connac3 RXD，Variant C `d16c_*`：RX 位于 `5704..5705` + `10924..11005`，TX 沿用 MT7916 版本并将 `10897` 置为 NOP；WOE 开启时写入，关闭时 RX 槽恢复为 `IDLE`，`10897` 恢复为 MT7916 版本的指令） | 按无线芯片互斥加载；`0-WOE` 无无线机型 0 槽 `IDLE` |
 | **`zfp-tnl`** | Zone G (`5716..5723`) + Zone E2A (`11196..11199`) | 单/双通 `4in6`、`PPPoE+4in6` 与 `NAT66` 的 ZCAM 硬件内联封装 | `ZX279133` / `ZX279132` 默认启用 |
 | **`zfp-tnl-rss`** | Zone G (`5724..5747`) + Zone E2A (`11200..11315`) | 隧道封装流量（4in6 / 6in4 / GREv4/v6 等）内层五元组对称 RSS 分发 | `ZX279133` / `ZX279132` 默认启用 |
 | **`zfp-rss`** | Zone E1 (`8192..8907`, 716 槽) | 硬件接收流哈希分发（`RSS0/1/2`），多核反对称队列隔离并与 `zfp-tun` 分流队列协同 | `ZX279133` / `ZX279132` 默认启用 |
 | **`zfp-omci`** | Zone E1 (`8944..8955`, 12 槽) | 原生光猫 OMCI 管理通道 IDM 硬件收发加速 | 仅 PON 机型启用；纯以太路由 0 槽 `IDLE` |
 | **`zx279132-tramp`** | Zone E1 (`8956..9323`, 368 槽) | `ZX279132` 专用：57 处 `0x533` SE 间接查表零 RAW 冒险跳板（`8956..9211`）、`SDT26` 命中尾块（`9212..9231`）与冷启 SPR 清零序言（`9232..9323`） | 仅 `ZX279132` 装载；`ZX279133` 保持 `IDLE` |
-| **`zfp-sqm`** / **`zfp-sqm-pipe`** / **`zfp-ack-boost`** | Zone E2A (`10800..10807`, 8 槽；`11328..11371`, 44 槽) + Zone E1 (`9356..9367`, 12 槽) | NPU Smart SQM v6.1 队列调度、扩展 `PLCR-4K` 限速钩子（`PC 2334` 原子热切换）、WAN 下行父级 `PLCR 4095` 与 Yellow→ECN CE、上行纯 ACK 提升（`PC 346` / `8916`） | 支持运行期无损动态启停 |
+| **`zfp-sqm`** | Zone E2A (`10800..10807`, 8 槽) | NPU Smart SQM v5 队列调度与扩展 `PLCR-4K` 限速钩子（`PC 2334` 原子热切换） | 支持运行期无损动态启停 |
+| **`zfp-sqm-pipe`** | Zone E2A (`11328..11371`, 44 槽)，由 `zfp-sqm` `10807` 跳入 | SQM v6.1 叶子限速 → WAN 下行父管道（`PLCR 4095`）→ 黄包 ECN CE 标记 | 随 `zfp-sqm` 动态装卸与擦除 |
+| **`zfp-ack-boost`** | Zone E1 (`9356..9367`, 12 槽) + 钩子 `346`（单口）/`8916`（多口） | SQM 开启时上行纯 TCP ACK 提权至 Q2 | 随 `zfp-sqm` 动态装卸与擦除 |
 | **`zfp-acl`** | Zone E2A (`10808..10823`, 16 槽) | 本地转发源 MAC 硬件限速与 ACL 门控（联动 `zx279133-host` `O(1)` MAC 哈希） | 随 `zte-client-limits` / NPU 策略联动 |
 | **`zfp-wifi`** / **`zfp-wmm`** | Zone E2A (`10824..10875`, 52 槽) | 无线快转、`wifi_wcid_valid` 位图、每 VAP 隔离及 VLAN PCP / DSCP→WMM 优先级恢复 | `zfp-wifi` 常驻；`zfp-wmm` 随硬件 WOE 启用 |
+| **`zfp-l2b-ut-ovf`** | Zone E2A (`11576..11579`) | `zfp-l2b` 的第 7 个无标签 LAN 入端口 | 需要 7 个端口时才写入，否则为 `IDLE` |
 | **`zfp-usb`** | Zone E2A (`11136..11163`, 28 槽) | USB 网卡 / 外设 NPU 硬件回环快转（独立 vport 47 / SSCH Port 0） | 按设备树活跃 xHCI 节点动态门控加载 |
 | **`zfp-mesh`** / **`zfp-fttr`** | Zone E2A (`11180..11195`, `11316..11327`) | FTTR `UNI56` 上下行快转（`zfp-fttr` 12 槽）与 802.11s / 4-addr WDS Mesh 回程快转 | 伴随桥 FTTR / Mesh 场景按需启用 |
 | **`zfp-fttr-l2hp`** / **`zfp-fttr-hp`** / **`zfp-fttr-hp-miss`** | Zone E2A (`11384..11391`、`11392..11403`、`11404..11411`, 28 槽) + 钩子 `zfp-fttr` `11321`/`11322`、`zfp-l2b` `5457`/`5598` | 上行硬件转发时从光猫之间（UNI56 → UNI56）的二层转发与水平分割（不回原 GEM、未命中不泛洪回 `0x0ffe`） | 与 `zfp-fttr-gem-tail` 同启同停；`l2hp` 放行字随 `fttr_hairpin`；客户端隔离时改写 `11386`/`11390`/`11398` 丢弃全部 UNI56 → UNI56 帧。`fttr_prio=2` 时上行关闭也保留 `zfp-fttr-hp`（`11401` 优先队列字），但不挂 `zfp-l2b` |
 | **`zfp-fttr-gem-tail`** | Zone E2A (`11412..11419`, 8 槽) + 钩子 `8891`/`8903`（IPv4/IPv6 RX hash 程序）或 `8798`/`8810`（仅 IPv4 RX hash 程序）或 `2216`（RX hash 关闭时的原厂 CPU 尾） | FTTR 上行硬件转发时把 GEM 端口写回送 CPU 帧的 `metadata[0]`；`zfp-x2g5-in` `11128..11131` 同时改写为把入端口 56 写入 `meta[0x1858]` | 仅 `fttr0/device/fttr_up_hw=1` 期间写入并挂钩，关闭时逆序摘钩并刷回 `IDLE`；`zte-fttrd` 默认开启（`hw_upstream`） |
 | **`zfp-fttr-roam`** | Zone E2A (`11420..11427`, 8 槽)，由 `zfp-x2g5-in` `11131` 进入，出口为原厂 `591` 或 `1145` | 识别换到另一台从光猫的客户端：按源 MAC 查 SDT `0x0c`，表项 GEM 与来帧 GEM 不同时送 CPU，由 `fttr0` 重新学习；未命中或 GEM 相同仍走硬件 | 与 `zfp-fttr-gem-tail` 同启同停 |
+| **`zfp-fttr-mcgem`** | Zone E2A (`11672..11679`, 8 槽) + `zfp-fttr` `11325` 钩子 | 为发往 UNI 56 的硬件组播副本打上 `fttr_mc_gem`（ZWRT-Mod 默认 `0x0fff`，有从光猫没有这个 GEM 时退回 `0x0ffd`；上游为 `0x0ffd`），广播仍走 `0x0ffe` | 随 `fttr_mc_gem` 动态装卸与擦除 |
 | **`zfp-tun`** | Zone E2B (`11800..11855`, 56 槽) | 双栈 Fake-IP Bit-Trie 硬件分流钩子，联动 `kmod-npu-tun` XDP 直通 | 随 TUN 卸载动态启停（停用刷回 `IDLE`）；`7de14a2cae` 起驱动不再排除 `ZX279132`（ZWRT-Mod 未在 `ZX279132` 上验证） |
 | **`zfp-frag`** | Zone E2B (`11856..11867`, 12 槽) | 非分片 L3 标记与硬件 MTU 检查协同 | `ZX279133` / `ZX279132` 默认启用 |
 | **`zfp-tun-class`** | Zone E2B (`11868..11879`, 12 槽) | 可选全端口 TCP TUN 旁路硬件预分类（`META3 BIT(27)`） | 默认关闭；`tun_classify=1` 且 `zfp-tun-dport` 未启用时随 `zfp-tun` 启停 |

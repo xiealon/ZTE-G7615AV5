@@ -19,9 +19,13 @@ const rpc = { declare(o) { return function(...a) {
 const E = (tag, attr, kids) => ({ tag, attr, kids });
 const view = { extend: o => o };
 const ui = { hideModal() {} };
-const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll', 'rpc', 'ui', 'L', 'E', '_',
-	src.replace(/return view\.extend\(/, 'globalThis.__x = { callClients, callStatus, callList, callInfo, callRadio, callUpgrade, uplinkRow }; return view.extend('))(
-	view, {}, {}, {}, rpcImpl, uiImpl, L, E, tr || (s => s));
+const uciSec = {};	// section name -> type
+const uci = { load: () => Promise.resolve(), get: (c, s) => uciSec[s] || null,
+	add(c, t, n) { uciSec[n] = t; } };
+L.resolveDefault = (p, d) => Promise.resolve(p).catch(() => d);
+const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll', 'rpc', 'uci', 'ui', 'L', 'E', '_',
+	src.replace(/return view\.extend\(/, 'globalThis.__x = { callClients, callStatus, callList, callInfo, callRadio, callUpgrade, uplinkRow, powerLevel }; return view.extend('))(
+	view, {}, {}, {}, rpcImpl, uci, uiImpl, L, E, tr || (s => s));
 
 (async () => {
 	const mod = load(rpc, ui);
@@ -65,6 +69,13 @@ const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll'
 	try { await exp.callClients('m'); } catch (e) { err = e; }
 	check(err && err.message === 'Not found', 'a bare status rejects with the ubus status text');
 
+	/* load() adds the section for a config from before RoomPON, once */
+	await mod.load();
+	check(uciSec.roompon === 'roompon', 'load: missing zmesh.roompon section added');
+	uciSec.roompon = 'kept';
+	await mod.load();
+	check(uciSec.roompon === 'kept', 'load: an existing section is left alone');
+
 	const flat = o => JSON.stringify(o);
 
 	/* long module messages: the text in roompon.c, translated in zmesh.po */
@@ -80,6 +91,36 @@ const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll'
 	check(flat(zh.last).includes('调用失败：译文'), 'perf refused: the translated reason is shown');
 	check(flat(zh.resultBody({ ok: false, error: msgs[1] })).includes('从光猫未应答：译文'),
 		'perf timeout: the translated reason is shown');
+	/* radio dialog: an automatic channel is 0, so the live one can be pinned */
+	const sets = [], dlg = [];
+	const rpc3 = { declare(o) { return function(...a) {
+		if (a[0] === 'set_radio')
+			sets.push(a[1].params);
+		return Promise.resolve({ status: 0, data: { ok: true, via: 'zscp', response: { result: { FSUList: { radioinfo: [
+			{ RadioType: '5G', Enable: '1', Channel: '48', AutoChannelEnable: 'true', TransmitPower: '100',
+				Standard: 'a/n/ac/ax', FrequencyWidth: '160M' } ] } } } } });
+	}; } };
+	const m3 = load(rpc3, { hideModal() {}, showModal(t, k) { dlg.push(k); } });
+	m3.confirmModal = () => Promise.resolve(true);
+	m3.editRadio({ mac: 'm' });
+	await new Promise(r => setTimeout(r, 20));
+	const nodes = [], collect = n => { if (Array.isArray(n)) n.forEach(collect);
+		else if (n && typeof n === 'object') { nodes.push(n); collect(n.kids); } };
+	collect(dlg[dlg.length - 1]);
+	const chIn = nodes.find(n => n.tag === 'input'), bwSel = nodes.filter(n => n.tag === 'select')[1];
+	const picked = bwSel && bwSel.kids.filter(o => o.attr.selected === '').map(o => o.attr.value);
+	check(chIn && chIn.attr.value === '0' && flat(dlg[dlg.length - 1]).includes('当前 48'),
+		'radio dialog: automatic channel shown as 0, the live one beside it');
+	check(flat(picked) === flat([ 'Auto20M40M80M160M' ]), 'radio dialog: ZSCP width 160M selects its MF name');
+	/* E() is a stub: the values a browser would have */
+	nodes.filter(n => n.tag === 'select').forEach(n => { n.value = (n.kids.find(o => o.attr.selected === '') || {}).attr.value; });
+	chIn.value = '48';
+	const okBtn = nodes.find(n => n.tag === 'button' && n.attr.click && /应用/.test(flat(n.kids)));
+	if (okBtn)
+		await okBtn.attr.click({ target: {} });
+	await new Promise(r => setTimeout(r, 20));
+	check(flat(sets) === flat([ { RadioType: '5G', Channel: '48' } ]),
+		'radio dialog: the current automatic channel can be pinned: ' + flat(sets));
 	const row = s => flat(mod.renderTable([ Object.assign({ mac: 'm', registered: true }, s) ], {}, {}, null));
 	check(row({ online: false, rebooting: true }).includes('重启中') && !row({ online: false, rebooting: true }).includes('离线') &&
 		row({ online: false, rebooting: false }).includes('离线') && row({ online: true }).includes('在线'),
@@ -92,6 +133,8 @@ const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll'
 		threshold: '-22.00-0.00', time: 1, count: 2 }));
 	check(up.includes('收光功率') && up.includes('-23.10 dBm') && up.includes('共 2 次'),
 		'uplinkRow: RX reason, power, count');
+	check(exp.powerLevel('-47') === '-47 dBm' && exp.powerLevel('60') === '60' && exp.powerLevel(null) === '-',
+		'PowerLevel: dBm only for a negative value');
 
 	// Slave-supplied text must never reach E() as a scalar (LuCI sets
 	// innerHTML for those).
@@ -106,6 +149,7 @@ const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll'
 	const modals = [];
 	const ui2 = { hideModal() {}, showModal(t, kids) { modals.push(kids); }, addNotification(t, kids) { modals.push(kids); } };
 	const hostileInfo = {
+		radio_set: 'failed', radio_set_error: X,
 		ip: X, registered: true, mf: true, zscp: true, region_code: X,
 		report: { DeviceType: X, Manufacturer: X, SN: X, HardwareVersion: X, SoftwareVersion: X,
 			UpLinkType: X, SupportedUniPorts: X },

@@ -376,13 +376,38 @@ static void unescape_hapd_ssid(const char *src, char *dst, size_t dst_cap)
 	dst[di] = '\0';
 }
 
+/*
+ * hostapd lists all BSSs of a radio in its STATUS, whichever socket is asked.
+ * Index of @ifname there ("bss[1]=ra1"), 0 when it is not in it.
+ */
+static unsigned int status_bss_index(const char *status, const char *ifname)
+{
+	const char *p = status;
+	size_t n = strlen(ifname);
+
+	while ((p = strstr(p, "bss[")) != NULL) {
+		char *end;
+		unsigned long i = strtoul(p + 4, &end, 10);
+
+		if ((p == status || p[-1] == '\n') && strncmp(end, "]=", 2U) == 0 &&
+		    strncmp(end + 2, ifname, n) == 0 &&
+		    (end[2U + n] == '\n' || end[2U + n] == '\0'))
+			return (unsigned int)i;
+		p += 4;
+	}
+	return 0U;
+}
+
 ZMESH_NOINLINE
 static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 {
 	struct zmeshd_hapd_vap *v = &lh->vaps[slot];
 	struct zmesh_radio_ir *r = &lh->radios[slot];
 	char *line, *savep = NULL;
-	int freq = 0, ch = 0, chwidth = -1, sec_ch = 0, ieee80211ax = 0, ieee80211ac = 0;
+	int freq = 0, ch = 0, chwidth = -1, sec_ch = 0;
+	int ieee80211be = 0, ieee80211ax = 0, ieee80211ac = 0;
+	char k_bssid[24], k_ssid[24], k_num[24];
+	unsigned int bi;
 	bool enabled = true;
 
 	if (!v->active) {
@@ -409,7 +434,12 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 	r->nr_hash = v->last_nr_hash;
 	memcpy(r->ifname, v->ifname, sizeof(r->ifname));
 	r->ifname[sizeof(r->ifname) - 1U] = '\0';
-
+	r->valid = ZMESH_RV_CHANNEL | ZMESH_RV_BW | ZMESH_RV_STA | ZMESH_RV_STATE;
+	r->chan_util_pct = 0U;
+	bi = status_bss_index(lh->rx_buf, r->ifname);
+	(void)snprintf(k_bssid, sizeof(k_bssid), "bssid[%u]=", bi);
+	(void)snprintf(k_ssid, sizeof(k_ssid), "ssid[%u]=", bi);
+	(void)snprintf(k_num, sizeof(k_num), "num_sta[%u]=", bi);
 
 	for (line = strtok_r(lh->rx_buf, "\n", &savep);
 	     line != NULL;
@@ -418,7 +448,7 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 			if (strncmp(line + 6U, "DISABLED", 8U) == 0 ||
 			    strncmp(line + 6U, "UNINITIALIZED", 13U) == 0)
 				enabled = false;
-		} else if (strncmp(line, "bssid[0]=", 9U) == 0 ||
+		} else if (strncmp(line, k_bssid, strlen(k_bssid)) == 0 ||
 			   strncmp(line, "bssid=", 6U) == 0) {
 			const char *val = strchr(line, '=') + 1;
 			uint8_t mac[6];
@@ -427,7 +457,7 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 				memcpy(r->ruid, mac, 6U);
 				r->bssid_verified = zmesh_is_verified_unicast_bssid(mac);
 			}
-		} else if (strncmp(line, "ssid[0]=", 8U) == 0 ||
+		} else if (strncmp(line, k_ssid, strlen(k_ssid)) == 0 ||
 			   strncmp(line, "ssid=", 5U) == 0) {
 			const char *val = strchr(line, '=') + 1;
 			unescape_hapd_ssid(val, r->ssid, sizeof(r->ssid));
@@ -435,7 +465,8 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 			freq = atoi(line + 5U);
 		} else if (strncmp(line, "channel=", 8U) == 0) {
 			ch = atoi(line + 8U);
-		} else if (strncmp(line, "he_oper_chwidth=", 16U) == 0 ||
+		} else if (strncmp(line, "eht_oper_chwidth=", 17U) == 0 ||
+			   strncmp(line, "he_oper_chwidth=", 16U) == 0 ||
 			   strncmp(line, "vht_oper_chwidth=", 17U) == 0) {
 			int w = atoi(strchr(line, '=') + 1);
 			if (w > chwidth)
@@ -446,14 +477,24 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 			ieee80211ax = atoi(line + 12U);
 		} else if (strncmp(line, "ieee80211ac=", 12U) == 0) {
 			ieee80211ac = atoi(line + 12U);
-		} else if (strncmp(line, "num_sta[0]=", 11U) == 0) {
-			int ns = atoi(line + 11U);
+		} else if (strncmp(line, "ieee80211be=", 12U) == 0) {
+			ieee80211be = atoi(line + 12U);
+		} else if (strncmp(line, "chan_util_avg=", 14U) == 0) {
+			int u = atoi(line + 14U);	/* 0..255 as in the BSS Load element */
+
+			if (u >= 0 && u <= 255) {
+				r->chan_util_pct = (uint8_t)((u * 100 + 127) / 255);
+				r->valid |= ZMESH_RV_UTIL;
+			}
+		} else if (strncmp(line, k_num, strlen(k_num)) == 0) {
+			int ns = atoi(strchr(line, '=') + 1);
 			if (ns >= 0)
 				r->sta_count = (uint16_t)ns;
 		}
 	}
 
 	r->disabled = !enabled;
+	r->up = enabled;
 	if (ch > 0 && ch <= 255)
 		r->channel = (uint8_t)ch;
 	if (freq >= 5925)
@@ -463,17 +504,20 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 	else
 		r->band = 0U;
 
-	if (chwidth == 2 || chwidth == 3)
+	/* enum oper_chan_width: 8 is 40 MHz in the 6 GHz band, 9 is 320 MHz */
+	if (chwidth == 9)
+		r->bw_mhz = 320U;
+	else if (chwidth == 2 || chwidth == 3)
 		r->bw_mhz = 160U;
 	else if (chwidth == 1)
 		r->bw_mhz = 80U;
-	else if (sec_ch != 0)
+	else if (sec_ch != 0 || chwidth == 8)
 		r->bw_mhz = 40U;
 	else
 		r->bw_mhz = 20U;
 
 	(void)snprintf(r->htmode, sizeof(r->htmode), "%s%u",
-		       ieee80211ax ? "HE" : (ieee80211ac ? "VHT" : "HT"),
+		       ieee80211be ? "EHT" : ieee80211ax ? "HE" : (ieee80211ac ? "VHT" : "HT"),
 		       (unsigned)r->bw_mhz);
 }
 
@@ -498,7 +542,7 @@ ZMESH_NOINLINE
 static bool parse_one_sta_block(const struct zmesh_radio_ir *r,
 				char *blk,
 				struct zmesh_client_ir *cli_out,
-				char *mac_str_out)
+				char *mac_str_out, bool *authorized)
 {
 	char *line, *savep = NULL;
 	uint8_t mac[6];
@@ -507,6 +551,7 @@ static bool parse_one_sta_block(const struct zmesh_radio_ir *r,
 	if (!line || strncmp(line, "FAIL", 4U) == 0 || !zmesh_parse_mac(line, mac))
 		return false;
 
+	*authorized = false;
 	memset(cli_out, 0, sizeof(*cli_out));
 	memcpy(cli_out->mac, mac, 6U);
 	memcpy(cli_out->bssid, r->bssid, 6U);
@@ -515,7 +560,6 @@ static bool parse_one_sta_block(const struct zmesh_radio_ir *r,
 	(void)snprintf(cli_out->band, sizeof(cli_out->band), "%s",
 		       (r->band == 0U) ? "2.4G" : ((r->band == 2U) ? "6G" : "5G"));
 	(void)snprintf(cli_out->vap_role, sizeof(cli_out->vap_role), "main");
-	(void)snprintf(cli_out->phy_mode, sizeof(cli_out->phy_mode), "11ax");
 	cli_out->source_bit = ZMESH_CLI_SRC_LOCAL_HAPD;
 
 	while ((line = strtok_r(NULL, "\n", &savep)) != NULL) {
@@ -535,6 +579,13 @@ static bool parse_one_sta_block(const struct zmesh_radio_ir *r,
 			long ct = atol(line + 15U);
 			if (ct >= 0L)
 				cli_out->online_sec = (uint32_t)ct;
+		} else if (strncmp(line, "flags=", 6U) == 0) {
+			*authorized = strstr(line, "[AUTHORIZED]") != NULL;
+			(void)snprintf(cli_out->phy_mode, sizeof(cli_out->phy_mode), "%s",
+				       strstr(line, "[EHT]") ? "11be" :
+				       strstr(line, "[HE]") ? "11ax" :
+				       strstr(line, "[VHT]") ? "11ac" :
+				       strstr(line, "[HT]") ? "11n" : "");
 		} else if (strncmp(line, "ext_capab=", 10U) == 0) {
 			cli_out->btm_capable = parse_ext_capab_btm(line + 10U);
 		} else if (strncmp(line, "rrm_caps=", 9U) == 0) {
@@ -558,6 +609,8 @@ static void poll_one_vap_stas(struct zmeshd_local_hapd *lh, size_t slot)
 
 	for (guard = 0U; guard < ZMESHD_LOCAL_MAX_STAS; ++guard) {
 		struct zmesh_client_ir cli;
+		bool authorized;
+
 		if (guard == 0U)
 			(void)snprintf(lh->cmd_buf, sizeof(lh->cmd_buf), "STA-FIRST");
 		else
@@ -566,8 +619,11 @@ static void poll_one_vap_stas(struct zmeshd_local_hapd *lh, size_t slot)
 		if (hapd_cmd_request(lh, v, lh->cmd_buf,
 				     lh->sta_buf, sizeof(lh->sta_buf)) <= 0)
 			break;
-		if (!parse_one_sta_block(r, lh->sta_buf, &cli, cur_mac))
+		if (!parse_one_sta_block(r, lh->sta_buf, &cli, cur_mac, &authorized))
 			break;
+		/* Listed too: who only tried to connect, or failed the handshake */
+		if (!authorized)
+			continue;
 		vap_stas++;
 		if (lh->client_count < ZMESHD_LOCAL_MAX_STAS)
 			lh->clients[lh->client_count++] = cli;
@@ -665,7 +721,69 @@ static void dispatch_hapd_event_line(struct zmeshd_local_hapd *lh,
 			lh->on_btm_resp(sta_mac, lh->radios[slot].bssid,
 					status_code, target_bss, lh->cb_ctx);
 		}
+	} else if (strncmp(p, "BEACON-RESP-RX ", 15U) == 0) {
+		/* <mac> <token> <mode, hex> <report, hex: RCPI is byte 13, BSSID 15..20> */
+		uint8_t rcpi = 0U, bssid[6];
+		unsigned int token, mode, v[7], i;
+		int at = 0;
+
+		if (!parse_mac_prefix(p + 15U, sta_mac) || !lh->on_beacon_resp ||
+		    sscanf(p + 15U + 17U, " %u %2x %n", &token, &mode, &at) != 2)
+			return;
+		p += 15U + 17U + (size_t)at;
+		if (mode != 0U || strlen(p) < 42U) {
+			lh->on_beacon_resp(sta_mac, (uint8_t)token, (uint8_t)mode,
+					   NULL, 0U, lh->cb_ctx);
+			return;
+		}
+		if (sscanf(p + 26U, "%2x", &v[6]) != 1 ||
+		    sscanf(p + 30U, "%2x%2x%2x%2x%2x%2x", &v[0], &v[1], &v[2],
+			   &v[3], &v[4], &v[5]) != 6)
+			return;
+		rcpi = (uint8_t)v[6];
+		for (i = 0U; i < 6U; ++i)
+			bssid[i] = (uint8_t)v[i];
+		lh->on_beacon_resp(sta_mac, (uint8_t)token, 0U, bssid, rcpi, lh->cb_ctx);
 	}
+}
+
+zmesh_err_t zmeshd_local_hapd_req_beacon(struct zmeshd_local_hapd *lh,
+					 const uint8_t sta_mac[6],
+					 const uint8_t bssid[6],
+					 uint8_t op_class, uint8_t channel,
+					 const char *ssid, uint8_t *token_out)
+{
+	char smac[18], hex_ssid[68];
+	size_t i;
+	int token;
+
+	if (!lh || !sta_mac || !bssid || !ssid || !ssid[0] || !token_out)
+		return ZMESH_ERR_INVAL;
+	for (i = 0U; i < ZMESHD_LOCAL_MAX_VAPS; ++i)
+		if (lh->vaps[i].active && lh->radios[i].present &&
+		    memcmp(lh->radios[i].bssid, bssid, 6U) == 0)
+			break;
+	if (i == ZMESHD_LOCAL_MAX_VAPS)
+		return ZMESH_ERR_NOENT;
+	zmesh_format_mac(sta_mac, smac);
+	zmesh_ssid_to_hex(ssid, hex_ssid, sizeof(hex_ssid));
+	/*
+	 * No random delay, 100 TU, active, any BSSID; subelements: the SSID,
+	 * and reports without the elements of the beacon
+	 */
+	(void)snprintf(lh->cmd_buf, sizeof(lh->cmd_buf),
+		       "REQ_BEACON %s %02x%02x0000640001ffffffffffff00%02x%s020100",
+		       smac, (unsigned)op_class, (unsigned)channel,
+		       (unsigned)(strlen(hex_ssid) / 2U), hex_ssid);
+	if (hapd_cmd_request(lh, &lh->vaps[i], lh->cmd_buf,
+			     lh->rx_buf, sizeof(lh->rx_buf)) <= 0)
+		return ZMESH_ERR_IO;
+	/* The answer is the number of the request, FAIL when the STA cannot do it */
+	token = atoi(lh->rx_buf);
+	if (token < 1 || token > 255)
+		return ZMESH_ERR_UNSUPPORTED;
+	*token_out = (uint8_t)token;
+	return ZMESH_OK;
 }
 
 void zmeshd_local_hapd_pump_events(struct zmeshd_local_hapd *lh)

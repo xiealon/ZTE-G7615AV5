@@ -52,7 +52,7 @@ return view.extend({
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '设备 SN'), E('strong', {}, [ String(onu.sn || '-') ]) ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '终端型号 / GEM'), E('span', {}, [ (onu.model || '-') + ' (GEM: ' + (onu.data_gem || '-') + ')' ]) ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '从光猫光功率'), E('span', {}, [ '收光 (RX): ' + api.fmtDbm(onu.onu_rx_dbm) + ' / 发光 (TX): ' + api.fmtDbm(onu.onu_tx_dbm), api.opticalFixMark(onu) ]) ]),
-					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '在线时长'), E('span', {}, onu.online ? api.fmtUptime(onu.uptime_s) : '离线') ]),
+					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '在线时长'), E('span', {}, onu.online ? api.fmtUptime(onu.uptime_s) : api.offlineText(onu.offline_reason)) ]),
 					(onu.online && webUrl) ? E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '管理页面'),
 						E('a', { 'href': webUrl, 'target': '_blank', 'rel': 'noopener noreferrer', 'style': 'font-family:var(--zfttr-mono);' }, [ webUrl ]) ]) : '',
 					pwRow,
@@ -72,9 +72,9 @@ return view.extend({
 						'class': 'btn zfttr-btn zfttr-btn-danger',
 						'click': function() {
 							api.confirmModal(
-								'重测距 / 重启从光猫',
-								'确认对从光猫 [' + (onu.display_name || onu.alias || onu.sn) + '] 执行重测距/重启？该房间网络将短暂中断。',
-								'重测距/重启',
+								'重新注册从光猫（重测距）',
+								'确认对从光猫 [' + (onu.display_name || onu.alias || onu.sn) + '] 重新注册并测距？从光猫不会重启，该房间网络将短暂中断。',
+								'重新注册',
 								function() {
 									self.busy = true;
 									return api.oltAction({ cmd: 'reboot_onu', onu_id: onu.onu_id }).then(function(res) {
@@ -91,7 +91,7 @@ return view.extend({
 								}
 							);
 						}
-					}, '重测距/重启从光猫') : '',
+					}, '重新注册（重测距）') : '',
 					E('button', {
 						'type': 'button',
 						'class': 'btn zfttr-btn zfttr-btn-primary',
@@ -143,7 +143,7 @@ return view.extend({
 		var isEpon = String(up.mode || '').toLowerCase().indexOf('epon') >= 0;
 
 		var rows = onus.map(function(o) {
-			var stInfo = api.fmtOnuState(o.state, o.blocked);
+			var stInfo = api.fmtOnuState(o.state, o.blocked, o.offline_reason);
 			var rxSt = o.online ? api.rxPowerStatus(o.onu_rx_dbm) : null;
 			var webUrl = api.onuWebUrl(o);
 			return E('tr', {}, [

@@ -6,6 +6,7 @@
 'require uci';
 'require fs';
 'require ui';
+'require zte-audit.console as zconsole';
 
 var _rawE = function() {
 	return dom.create.apply(dom, arguments);
@@ -96,6 +97,12 @@ var callAuditReport = rpc.declare({
 var callAuditAdmission = rpc.declare({
 	object: 'zte.audit',
 	method: 'admission',
+	expect: { }
+});
+
+var callAuditInventory = rpc.declare({
+	object: 'zte.audit',
+	method: 'inventory',
 	expect: { }
 });
 
@@ -244,7 +251,8 @@ var REPORT_DIMS = [
 	[ 'port', '端口分布' ],
 	[ 'hour', '小时趋势' ],
 	[ 'admission', '准入状态' ],
-	[ 'rule', '规则命中' ]
+	[ 'rule', '规则命中' ],
+	[ 'app', '应用分类' ]
 ];
 
 var ADMISSION_STATES = {
@@ -261,7 +269,8 @@ var REPORT_DIM_META = {
 	port: { label: '端口分布', desc: '按远端端口聚合，识别常见服务与非标准端口' },
 	hour: { label: '小时趋势', desc: '按小时时间桶展示活动走势，建议配合较短时间范围查看' },
 	admission: { label: '准入状态', desc: '按已授权 / 未登记 / 拒绝名单聚合终端接入，联动准入台账' },
-	rule: { label: '规则命中', desc: '按命中的审计规则聚合，聚焦重点关注流量与告警' }
+	rule: { label: '规则命中', desc: '按命中的审计规则聚合，聚焦重点关注流量与告警' },
+	app: { label: '应用分类', desc: '按 SQM 应用分类 / 应用 ID 聚合，展示业务流量构成' }
 };
 
 var REPORT_METRICS = [
@@ -452,7 +461,9 @@ function emptyData(status) {
 		logs: { logs: [], stored: 0, total: 0 },
 		summary: emptySummary(),
 		report: null,
-		admission: null
+		reports: {},
+		admission: null,
+		inventory: null
 	};
 }
 
@@ -1028,7 +1039,32 @@ function reportKeyLabel(dim, key) {
 
 		return hint ? k + ' · ' + hint : k;
 	}
+	if (dim === 'app')
+		return appCategoryLabel(k);
 	return k;
+}
+
+/*
+ * Application dimension keys are emitted by the daemon in a structured
+ * form ("cat:<id>/app:<id>") so that the web console can resolve the
+ * human readable label from the SQM application library.
+ */
+var AUDIT_APP_MAP = {};
+
+function appCategoryLabel(key) {
+	var m = /^cat:(\d+)\/app:(\d+)$/.exec(String(key || ''));
+
+	if (!m)
+		return String(key || '-');
+	var cid = Number(m[1]), aid = Number(m[2]);
+
+	if (!cid && !aid)
+		return '未识别分类';
+	var catName = SQM_CAT_NAMES[cid] || '';
+	var appName = (aid > 0 && AUDIT_APP_MAP[aid]) ? String(AUDIT_APP_MAP[aid]) : '';
+
+	return [ appName, catName ].filter(function(s) { return !!s; }).join(' · ') ||
+		('分类 ' + cid);
 }
 
 function reportKeyBadgeClass(dim, key) {
@@ -1054,6 +1090,8 @@ function reportKeyBadgeClass(dim, key) {
 	}
 	if (dim === 'rule')
 		return 'zaudit-badge ' + ((k === '(未命中规则)' || k === '(白名单例外)') ? 'zaudit-b-l4' : 'zaudit-b-warn');
+	if (dim === 'app')
+		return 'zaudit-badge ' + (k.indexOf('cat:0/app:0') === 0 ? 'zaudit-b-l4' : 'zaudit-b-tag');
 	return '';
 }
 
@@ -1084,6 +1122,8 @@ function reportToneClass(dim, key, metric) {
 	}
 	if (dim === 'rule')
 		return (k === '(未命中规则)' || k === '(白名单例外)') ? 'zaudit-rfill-l4' : 'zaudit-rfill-rule';
+	if (dim === 'app')
+		return k.indexOf('cat:0/app:0') === 0 ? 'zaudit-rfill-l4' : 'zaudit-rfill-accent';
 	return 'zaudit-rfill-accent';
 }
 
@@ -1538,14 +1578,189 @@ function dimDrillKey(dim, key) {
 	return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Persisted UI preferences and view-local runtime hooks               */
+/* ------------------------------------------------------------------ */
+
+var PREF_AUTO_REFRESH = 'zaudit.autoRefresh';
+var PREF_TREND_MODE = 'zaudit.trendMode';
+
+function readPref(key, def) {
+	try {
+		var v = window.localStorage.getItem(key);
+		return v == null ? def : v;
+	} catch (e) {
+		return def;
+	}
+}
+
+function writePref(key, value) {
+	try {
+		window.localStorage.setItem(key, String(value));
+	} catch (e) { /* private mode / storage disabled */ }
+}
+
+/*
+ * Keep focus and scroll anchors across DOM refreshes. The console redraws
+ * its content tree from scratch after each poll; without this the page
+ * jumps to the top and loses keyboard focus every five seconds.
+ */
+function captureUiState(rootEl) {
+	if (!rootEl)
+		return null;
+	var active = document.activeElement;
+	var path = null;
+	if (active && active !== rootEl && rootEl.contains(active)) {
+		var cur = active;
+		var parts = [];
+		while (cur && cur !== rootEl) {
+			var parent = cur.parentElement;
+			if (!parent)
+				break;
+			parts.unshift(Array.prototype.indexOf.call(parent.children, cur));
+			cur = parent;
+		}
+		if (cur === rootEl)
+			path = parts;
+	}
+	var scrolls = [];
+	var nodes = rootEl.querySelectorAll('.zac-table-wrap, .zaudit-table-wrap, .zac-nav, .zaudit-tabs, .zac-workspace');
+	for (var i = 0; i < nodes.length; i++) {
+		var n = nodes[i];
+		if (n.scrollTop || n.scrollLeft) {
+			scrolls.push({
+				cls: n.className,
+				idx: i,
+				top: n.scrollTop,
+				left: n.scrollLeft
+			});
+		}
+	}
+	return {
+		path: path,
+		tag: active && active.tagName ? active.tagName : '',
+		id: active && active.id ? active.id : '',
+		scrolls: scrolls,
+		winX: window.scrollX || 0,
+		winY: window.scrollY || 0
+	};
+}
+
+function restoreUiState(rootEl, state) {
+	if (!rootEl || !state)
+		return;
+	try {
+		window.scrollTo(state.winX || 0, state.winY || 0);
+	} catch (e) { /* non-scrollable viewport */ }
+	var nodes = rootEl.querySelectorAll('.zac-table-wrap, .zaudit-table-wrap, .zac-nav, .zaudit-tabs, .zac-workspace');
+	for (var i = 0; i < state.scrolls.length; i++) {
+		var sc = state.scrolls[i];
+		var n = nodes[sc.idx];
+		if (n && n.className === sc.cls) {
+			n.scrollTop = sc.top;
+			n.scrollLeft = sc.left;
+		}
+	}
+	if (!state.path)
+		return;
+	var active = document.activeElement;
+	if (active && active !== document.body && rootEl.contains(active))
+		return;
+	var cur = rootEl;
+	for (var j = 0; j < state.path.length; j++) {
+		cur = cur && cur.children ? cur.children[state.path[j]] : null;
+		if (!cur)
+			break;
+	}
+	if (cur && cur.focus) {
+		try { cur.focus({ preventScroll: true }); } catch (e) { try { cur.focus(); } catch (e2) {} }
+	} else if (state.id) {
+		var byId = document.getElementById(state.id);
+		if (byId && rootEl.contains(byId) && byId.focus) {
+			try { byId.focus({ preventScroll: true }); } catch (e3) {
+				try { byId.focus(); } catch (e4) {}
+			}
+		}
+	}
+}
+
+var activeAuditView = null;
+var clockTimer = null;
+var globalHandlersBound = false;
+
+/* LuCI keeps an empty hidden #modal_overlay > .modal node in the DOM (and some
+ * themes such as openwrt-2020 hide it off-screen rather than display:none);
+ * check body.modal-overlay-active first so polling works across all themes. */
+function hasOpenAuditModal() {
+	if (document.body && document.body.classList &&
+	    document.body.classList.contains('modal-overlay-active'))
+		return true;
+	var modals = document.querySelectorAll('.cbi-modal');
+	for (var i = 0; i < modals.length; i++) {
+		if (modals[i].closest && modals[i].closest('#modal_overlay'))
+			continue;
+		var cs = window.getComputedStyle(modals[i]);
+		if (cs.display !== 'none' && cs.visibility !== 'hidden')
+			return true;
+	}
+	return false;
+}
+
+function bindGlobalAuditHandlers() {
+	if (globalHandlersBound)
+		return;
+	globalHandlersBound = true;
+	document.addEventListener('visibilitychange', function() {
+		if (document.hidden)
+			return;
+		var v = activeAuditView;
+		if (v && v.rootEl && document.body.contains(v.rootEl))
+			v.onVisibilityResume();
+	});
+	document.addEventListener('keydown', function(ev) {
+		if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey)
+			return;
+		var v = activeAuditView;
+		if (!v || !v.rootEl || !document.body.contains(v.rootEl))
+			return;
+		var t = ev.target;
+		var tag = t && t.tagName ? t.tagName : '';
+		var typing = /^(INPUT|TEXTAREA|SELECT)$/.test(tag) || (t && t.isContentEditable);
+		if (ev.key === '/' && !typing) {
+			var q = v.rootEl.querySelector('.zac-filter-input:not(.is-mac)');
+			if (q) {
+				ev.preventDefault();
+				q.focus();
+				if (q.select)
+					q.select();
+			}
+		} else if (ev.key === 'Escape' && typing && t.classList &&
+			   t.classList.contains('zac-filter-input')) {
+			ev.preventDefault();
+			if (t.value) {
+				t.value = '';
+				if (t.classList.contains('is-mac'))
+					v.applyFilter({ mac: '' });
+				else
+					v.applyFilter({ q: '' });
+			} else {
+				t.blur();
+			}
+		}
+	});
+}
+
 return view.extend({
-	activeTab: 'overview',
+	consoleModule: 'dashboard',
+	rankDim: 'client',
+	rankShown: 60,
+	activeTab: 'stream',
 	logScope: 'all',
 	reportDim: 'proto',
 	reportWindow: 3600,
 	reportMetric: 'hits',
 	reportFilter: '',
-	trendMode: 'area',
+	trendMode: readPref(PREF_TREND_MODE, 'area') === 'bar' ? 'bar' : 'area',
 	filterMac: '',
 	filterProto: '',
 	filterAction: '',
@@ -1555,7 +1770,9 @@ return view.extend({
 	overviewWindow: 3600,
 	page: 1,
 	pageSize: 100,
-	autoRefresh: true,
+	autoRefresh: readPref(PREF_AUTO_REFRESH, '1') !== '0',
+	uciEnabled: false,
+	exportMaxLines: 256,
 	lastData: null,
 	lastUpdated: null,
 	appMap: null,
@@ -1565,19 +1782,23 @@ return view.extend({
 	_loading: false,
 	_lastError: null,
 	_sig: '',
-	_exporting: false,
+	_exporting: null,
 	_draft: null,
 	_rulesDraft: null,
 	_rulesRemoved: [],
 	_newRuleSeq: 0,
 	_reportRows: null,
 	_reportCache: null,
+	_reportPending: {},
+	_barObserver: null,
 
 	parseSqmApps: function(raw) {
 		var map = {};
+
 		if (!raw || typeof raw !== 'object')
 			return map;
 		var list = Array.isArray(raw.apps) ? raw.apps : (Array.isArray(raw) ? raw : null);
+
 		if (list) {
 			list.forEach(function(it) {
 				if (it && it.id && it.name)
@@ -1592,6 +1813,7 @@ return view.extend({
 					map[id] = String(raw[k].name);
 			});
 		}
+		AUDIT_APP_MAP = map;
 		return map;
 	},
 
@@ -1725,40 +1947,35 @@ return view.extend({
 			var link = document.createElement('link');
 			link.id = 'zaudit-css';
 			link.rel = 'stylesheet';
-			link.href = L.resource('zte-audit/zte-audit.css') + '?v=1.0.0-r9';
+			link.href = L.resource('zte-audit/zte-audit.css') + '?v=1.0.0-r10';
 			document.head.appendChild(link);
 		}
+		if (!document.getElementById('zaudit-console-css')) {
+			var clink = document.createElement('link');
+			clink.id = 'zaudit-console-css';
+			clink.rel = 'stylesheet';
+			clink.href = L.resource('zte-audit/console.css') + '?v=1.0.0-r2';
+			document.head.appendChild(clink);
+		}
 		return Promise.all([
-			uci.load('zte_audit'),
+			L.resolveDefault(uci.load('zte_audit'), null),
 			L.resolveDefault(callAuditStatus(), { running: 0, enabled: 0 }),
 			L.resolveDefault(fs.read_direct('/tmp/run/sqm-npu-apps.json', 'json'), null)
 		]).then(L.bind(function(res) {
 			var st = res[1] || { running: 0, enabled: 0 };
 			this.appMap = this.parseSqmApps(res[2]);
-			if (!st.running) {
+			if (!st.running)
 				return emptyData(st);
-			}
-			var offset = (this.page - 1) * this.pageSize;
-			var since = this.listSince();
-			return Promise.all([
-				L.resolveDefault(callAuditList(this.pageSize, offset, this.filterMac, this.filterProto, this.filterAction, this.filterQuery, since, 0, this.filterSort), null),
-				L.resolveDefault(callAuditClients(), null),
-				L.resolveDefault(callAuditDomains(), null),
-				L.resolveDefault(callAuditSummary(this.overviewWindow), null)
-			]).then(function(sub) {
-				var data = emptyData(st);
-				if (sub[0]) data.list = sub[0];
-				if (sub[1]) data.clients = sub[1];
-				if (sub[2]) data.domains = sub[2];
-				if (sub[3]) data.summary = sub[3];
-				return data;
-			});
+			/* Only pull the payloads the initial module really needs. */
+			return this.fetchLive(st);
 		}, this));
 	},
 
-	fetchLive: function() {
+	fetchLive: function(statusOverride) {
 		var self = this;
-		return callAuditStatus().then(L.bind(function(st) {
+		var statusPromise = statusOverride ? Promise.resolve(statusOverride) :
+			L.resolveDefault(callAuditStatus(), { running: 0, enabled: 0 });
+		return statusPromise.then(L.bind(function(st) {
 			st = st || { running: 0, enabled: 0 };
 			var data = emptyData(st);
 			if (!st.running)
@@ -1771,90 +1988,217 @@ return view.extend({
 				data.logs = this.lastData.logs || data.logs;
 				data.summary = this.lastData.summary || data.summary;
 				data.report = this.lastData.report || data.report;
+				data.reports = this.lastData.reports || data.reports;
 				data.admission = this.lastData.admission || data.admission;
+				data.inventory = this.lastData.inventory || data.inventory;
 			}
-			if (this.activeTab === 'report') {
-				var rkey = String(this.reportDim || 'proto') + ':' + Number(this.reportWindow || 0);
-				var cached = this._reportCache && this._reportCache[rkey];
+			var need = this.consoleNeeds();
+			var jobs = {};
+			var keys = [];
 
-				if (cached && Date.now() - cached.ts < 15000) {
-					data.report = cached.report;
-					return data;
-				}
-				return callAuditReport(this.reportWindow, this.reportDim, 48)
-					.then(function(rep) {
-						if (!rep || !rep.dimension)
-							throw new Error('报表返回为空');
-						data.report = rep;
-						if (!self._reportCache)
-							self._reportCache = {};
-						self._reportCache[rkey] = { ts: Date.now(), report: rep };
-						return data;
-					}).catch(function(err) {
-						if (self.lastData && self.lastData.report &&
-						    (self.lastData.report.dimension !== self.reportDim ||
-						     Number(self.lastData.report.window_sec || 0) !== Number(self.reportWindow || 0)))
-							self.lastData.report = null;
-						throw err;
-					});
-			}
-			if (this.activeTab === 'admission') {
-				return callAuditAdmission()
-					.then(function(adm) {
-						if (adm) data.admission = adm;
-						return data;
-					});
-			}
-			if (this.activeTab === 'overview') {
-				return callAuditSummary(this.overviewWindow)
-					.then(function(sum) {
-						if (sum)
-							data.summary = sum;
-						return data;
-					});
-			}
-			var offset = (this.page - 1) * this.pageSize;
-			var since = self.listSince();
-			var jobs = [
-				callAuditList(this.pageSize, offset, this.filterMac, this.filterProto, this.filterAction, this.filterQuery, since, 0, this.filterSort),
-				L.resolveDefault(callAuditClients(), null),
-				L.resolveDefault(callAuditDomains(), null)
-			];
-			if (this.activeTab === 'rules') {
-				jobs.push(callAuditRules());
-				jobs.push(L.resolveDefault(callAuditLogs(64,
+			var push = function(key, promise) {
+				jobs[key] = promise;
+				keys.push(key);
+			};
+
+			if (need.summary)
+				push('summary', L.resolveDefault(callAuditSummary(this.overviewWindow), null));
+			if (need.rules)
+				push('rules', L.resolveDefault(callAuditRules(), null));
+			if (need.logs)
+				push('logs', L.resolveDefault(callAuditLogs(64,
 					this.logScope === 'all' ? '' : this.logScope), null));
+			if (need.inventory)
+				push('inventory', L.resolveDefault(callAuditInventory(), null));
+			if (need.admission)
+				push('admission', L.resolveDefault(callAuditAdmission(), null));
+			if (need.list)
+				push('list', callAuditList(this.pageSize, (this.page - 1) * this.pageSize,
+					this.filterMac, this.filterProto, this.filterAction, this.filterQuery,
+					self.listSince(), 0, this.filterSort));
+			if (need.clients)
+				push('clients', L.resolveDefault(callAuditClients(), null));
+			if (need.domains)
+				push('domains', L.resolveDefault(callAuditDomains(), null));
+
+			var extras = [];
+
+			if (need.report) {
+				extras.push(this.fetchReport(this.reportDim, this.reportWindow)
+					.then(function(rep) { data.report = rep; }));
 			}
-			return Promise.all(jobs).then(L.bind(function(sub) {
-				if (sub[0]) data.list = sub[0];
-				if (sub[1]) data.clients = sub[1];
-				if (sub[2]) data.domains = sub[2];
-				if (this.activeTab === 'rules') {
-					if (sub[3]) data.rules = sub[3];
-					if (sub[4]) data.logs = sub[4];
-				}
+			if (need.rankReport) {
+				var dim = this.rankDim;
+
+				extras.push(this.fetchReport(dim, this.overviewWindow)
+					.then(function(rep) {
+						data.reports = data.reports || {};
+						data.reports[dim] = rep;
+					}).catch(function() { /* keep the previous snapshot */ }));
+			}
+
+			return Promise.all(keys.map(function(k) { return jobs[k]; })
+				.concat(extras)).then(function(res) {
+				var m = {};
+
+				keys.forEach(function(k, i) { m[k] = res[i]; });
+				if (m.list) data.list = m.list;
+				if (m.clients) data.clients = m.clients;
+				if (m.domains) data.domains = m.domains;
+				if (m.summary) data.summary = m.summary;
+				if (m.rules) data.rules = m.rules;
+				if (m.logs) data.logs = m.logs;
+				if (m.inventory) data.inventory = m.inventory;
+				if (m.admission) data.admission = m.admission;
 				return data;
-			}, this));
+			});
 		}, this));
 	},
 
+	/*
+	 * The console only pulls the RPC payloads the visible module really
+	 * needs. The detail workbench keeps its historical behaviour.
+	 */
+	consoleNeeds: function() {
+		var need = {
+			summary: false, rules: false, logs: false, inventory: false,
+			admission: false, list: false, clients: false, domains: false,
+			report: false, rankReport: false
+		};
+		var m = this.consoleModule;
+
+		if (m === 'workspace') {
+			switch (this.activeTab) {
+			case 'clients':
+				need.clients = true;
+				need.list = true;
+				break;
+			case 'domains':
+				need.domains = true;
+				need.list = true;
+				break;
+			case 'report':
+				need.report = true;
+				need.list = true;
+				break;
+			case 'admission':
+				need.admission = true;
+				need.list = true;
+				break;
+			case 'rules':
+				need.rules = true;
+				need.logs = true;
+				need.list = true;
+				break;
+			case 'settings':
+				break;
+			default:
+				need.list = true;
+				need.clients = true;
+				need.domains = true;
+				break;
+			}
+			return need;
+		}
+
+		switch (m) {
+		case 'dashboard':
+			need.summary = true;
+			need.rules = true;
+			break;
+		case 'traffic':
+			need.summary = true;
+			need.list = true;
+			break;
+		case 'ranking':
+			if (this.rankDim === 'client')
+				need.clients = true;
+			else if (this.rankDim === 'domain')
+				need.domains = true;
+			else
+				need.rankReport = true;
+			break;
+		case 'events':
+			need.rules = true;
+			need.list = true;
+			need.admission = true;
+			break;
+		case 'policy':
+			need.rules = true;
+			need.logs = true;
+			break;
+		case 'device':
+			need.inventory = true;
+			break;
+		}
+		return need;
+	},
+
+	fetchReport: function(dim, windowSec) {
+		var self = this;
+		var key = String(dim || 'proto') + ':' + Number(windowSec || 0);
+		var cached = this._reportCache && this._reportCache[key];
+
+		if (cached && Date.now() - cached.ts < 15000)
+			return Promise.resolve(cached.report);
+		if (!this._reportPending)
+			this._reportPending = {};
+		if (this._reportPending[key])
+			return this._reportPending[key];
+		var pending = callAuditReport(windowSec, dim, 48)
+			.then(function(rep) {
+				if (!rep || !rep.dimension)
+					throw new Error('报表返回为空');
+				if (!self._reportCache)
+					self._reportCache = {};
+				self._reportCache[key] = { ts: Date.now(), report: rep };
+				return rep;
+			})
+			.catch(function(err) {
+				if (self.lastData && self.lastData.report &&
+				    (self.lastData.report.dimension !== dim ||
+				     Number(self.lastData.report.window_sec || 0) !== Number(windowSec || 0)))
+					self.lastData.report = null;
+				throw err;
+			})
+			.then(function(rep) {
+				delete self._reportPending[key];
+				return rep;
+			}, function(err) {
+				delete self._reportPending[key];
+				throw err;
+			});
+		this._reportPending[key] = pending;
+		return pending;
+	},
+
 	exportText: function(kind, name) {
-		var win = this.activeTab === 'overview' ? this.overviewWindow : this.filterWindow;
+		var self = this;
+		if (this._exporting)
+			return Promise.resolve();
+		var win = this.filterWindow;
 		var since = Number(win) > 0 ?
 			Math.max(0, Math.floor(Date.now() / 1000) - Number(win)) : 0;
+		this.setExportUi(kind);
 		return callAuditExport('jsonl', kind, 0, since, 0).then(function(res) {
 			if (!res || !res.text)
 				throw new Error('导出返回为空');
 			downloadTextFile(name, res.text, res.content_type || 'application/x-ndjson');
-			ui.addTimeLimitedNotification(null, E('p', '已导出 ' + fmtNum(res.lines) + ' 行 ' +
-				(res.truncated ? '（已按上限截断）' : '')), 3000, 'notice');
+			ui.addTimeLimitedNotification(null, E('p', '已导出 ' + fmtNum(res.lines) + ' 行' +
+				(res.truncated ? '（已按上限截断）' : '') + ' → ' + name), 3500, 'notice');
 		}).catch(function(err) {
 			ui.addNotification(null, E('p', '导出失败: ' +
 				((err && err.message) ? err.message : String(err))), 'danger');
+		}).then(function() {
+			self.setExportUi(null);
 		});
 	},
 
 	exportMetrics: function() {
+		var self = this;
+		if (this._exporting)
+			return Promise.resolve();
+		this.setExportUi('metrics');
 		return callAuditMetrics().then(function(res) {
 			if (!res || !res.text)
 				throw new Error('指标返回为空');
@@ -1864,7 +2208,120 @@ return view.extend({
 		}).catch(function(err) {
 			ui.addNotification(null, E('p', '指标导出失败: ' +
 				((err && err.message) ? err.message : String(err))), 'danger');
+		}).then(function() {
+			self.setExportUi(null);
 		});
+	},
+
+	setExportUi: function(kind) {
+		this._exporting = kind || null;
+		if (!this.rootEl)
+			return;
+		var nodes = this.rootEl.querySelectorAll('[data-export-kind]');
+		for (var i = 0; i < nodes.length; i++) {
+			var btn = nodes[i];
+			var bkind = btn.getAttribute('data-export-kind');
+			var lbl = btn.querySelector('[data-role="btn-label"]');
+			if (!btn.getAttribute('data-base-label'))
+				btn.setAttribute('data-base-label', lbl ? lbl.textContent : btn.textContent.trim());
+			var base = btn.getAttribute('data-base-label');
+			var busy = !!(kind && bkind === kind);
+			btn.disabled = !!kind;
+			btn.classList.toggle('is-busy', busy);
+			btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+			if (lbl)
+				lbl.textContent = busy ? '导出中…' : base;
+			else
+				btn.textContent = busy ? '导出中…' : base;
+		}
+	},
+
+	setLoadingUi: function(loading) {
+		if (this.rootEl) {
+			this.rootEl.classList.toggle('is-loading', !!loading);
+			this.rootEl.setAttribute('aria-busy', loading ? 'true' : 'false');
+		}
+		var btn = this.rootEl && this.rootEl.querySelector('[data-role="refresh-btn"]');
+		if (!btn)
+			return;
+		btn.disabled = !!loading;
+		btn.setAttribute('aria-busy', loading ? 'true' : 'false');
+		var lbl = btn.querySelector('[data-role="btn-label"]');
+		if (lbl)
+			lbl.textContent = loading ? '刷新中…' : '刷新';
+	},
+
+	updateClock: function() {
+		if (!this.rootEl)
+			return;
+		var el = this.rootEl.querySelector('[data-role="updated"]');
+		if (!el)
+			return;
+		var now = Math.floor(Date.now() / 1000);
+		el.textContent = fmtClock(now, true);
+		var last = this.lastUpdated ? fmtTime(Math.floor(this.lastUpdated / 1000)) : '-';
+		el.setAttribute('datetime', new Date(now * 1000).toISOString());
+		el.setAttribute('title', '当前时间 · 上次刷新 ' + last +
+			(this.autoRefresh ? ' · 每 5 秒自动刷新' : ' · 自动刷新已暂停'));
+	},
+
+	startClock: function() {
+		if (clockTimer)
+			window.clearInterval(clockTimer);
+		clockTimer = window.setInterval(function() {
+			var v = activeAuditView;
+			if (!v || !v.rootEl || !document.body.contains(v.rootEl)) {
+				window.clearInterval(clockTimer);
+				clockTimer = null;
+				return;
+			}
+			if (!document.hidden)
+				v.updateClock();
+		}, 1000);
+		this.updateClock();
+	},
+
+	setRankDim: function(dim) {
+		if (!dim || dim === this.rankDim)
+			return;
+		this.rankDim = dim;
+		this.rankShown = 60;
+		this.refreshView(true);
+	},
+
+	setRankShown: function(limit) {
+		this.rankShown = Math.max(20, Number(limit) || 60);
+		this.refreshDomOnly();
+	},
+
+	setTrendMode: function(mode) {
+		mode = mode === 'bar' ? 'bar' : 'area';
+		if (mode === this.trendMode)
+			return;
+		this.trendMode = mode;
+		writePref(PREF_TREND_MODE, mode);
+		this.refreshDomOnly();
+	},
+
+	setAutoRefresh: function(enabled) {
+		this.autoRefresh = !!enabled;
+		writePref(PREF_AUTO_REFRESH, this.autoRefresh ? '1' : '0');
+		this.updateClock();
+		if (this.autoRefresh)
+			this.refreshView(true);
+	},
+
+	onVisibilityResume: function() {
+		if (!this.rootEl || document.hidden || !this.autoRefresh || this._saving || this._loading)
+			return;
+		if (hasOpenAuditModal())
+			return;
+		if (Date.now() - (this.lastUpdated || 0) < 4500)
+			return;
+		var ae = document.activeElement;
+		if (ae && (/^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName) || ae.isContentEditable))
+			return;
+		this.refreshView(false);
 	},
 
 	waitAuditState: function(wantEnabled, triesLeft) {
@@ -2304,7 +2761,18 @@ return view.extend({
 					E('span', { 'class': 'zaudit-detail-val' + (item[2] ? ' is-mono' : '') }, item[1])
 				]);
 			})),
-			E('div', { 'class': 'button-row', 'style': 'margin-top:14px;' }, [
+			E('div', { 'class': 'button-row', 'style': 'margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'btn cbi-button cbi-button-action',
+					click: function() {
+						copyToClipboard(JSON.stringify(r, null, 2)).then(function() {
+							ui.addTimeLimitedNotification(null, E('p', '已复制记录 JSON'), 1800, 'notice');
+						}).catch(function() {
+							ui.addNotification(null, E('p', '复制失败，请手动选择文本'), 'danger');
+						});
+					}
+				}, '复制 JSON'),
 				E('button', {
 					'type': 'button',
 					'class': 'btn cbi-button cbi-button-neutral',
@@ -2331,11 +2799,12 @@ return view.extend({
 	},
 
 	switchTab: function(tab) {
-		if (this.activeTab === tab)
+		if (this.activeTab === tab && this.consoleModule === 'workspace')
 			return;
 		var hadTabFocus = !!(document.activeElement &&
 			document.activeElement.getAttribute &&
 			document.activeElement.getAttribute('role') === 'tab');
+		this.consoleModule = 'workspace';
 		this.activeTab = tab;
 		if (tab === 'rules')
 			this.ensureRulesDraft();
@@ -2434,274 +2903,11 @@ return view.extend({
 				level: 'info',
 				title: '存在 SQM 策略阻断事件',
 				detail: '累计 ' + fmtNum(st.sqm_block_hits) + ' 次 SQM 阻断命中，可在实时行为流中按动作筛选。',
-				actionLabel: '筛选阻断',
-				action: L.bind(function() { this.applyFilter({ action: 'SQM_BLOCK' }); }, this)
+			actionLabel: '筛选阻断',
+			action: L.bind(function() { this.drillAction('SQM_BLOCK'); }, this)
 			});
 		}
 		return alerts;
-	},
-
-	renderOverviewTab: function(data) {
-		var self = this;
-		var st = data.status || {};
-		var running = !!(st.running && st.enabled);
-
-		if (!running) {
-			return E('div', { 'class': 'zaudit-card' }, [
-				E('div', { 'class': 'zaudit-card-head' }, [
-					E('span', {}, '审计态势总览'),
-					E('span', { 'class': 'zaudit-card-sub' }, '守护进程未运行')
-				]),
-				E('div', { 'class': 'zaudit-empty-state' }, [
-					E('div', { 'class': 'zaudit-empty-title' }, 'NPU 行为审计当前未启用'),
-					E('p', { 'class': 'zaudit-empty-desc' }, '开启右上角“一键启用 NPU 审计”后，这里会显示协议活动趋势、终端与域名排行以及规则命中态势。')
-				])
-			]);
-		}
-
-		var sum = data.summary || emptySummary();
-		var windowSel = E('select', {
-			'aria-label': '态势统计窗口',
-			change: function(ev) {
-				self.overviewWindow = Number(ev.target.value) || 0;
-				self.refreshView(true);
-			}
-		}, OVERVIEW_WINDOWS.map(function(opt) {
-			return E('option', {
-				value: String(opt[0]),
-				selected: Number(self.overviewWindow) === opt[0] ? 'selected' : null
-			}, (opt[0] === 0 ? '全部记录' : '最近 ' + opt[1]));
-		}));
-
-		var metaText = '窗口 ' + overviewWindowLabel(sum.all_time ? 0 : sum.window_sec) +
-			' · 聚合记录 ' + fmtNum(sum.records) + ' 条 · 命中 ' + fmtNum(sum.total_hits) +
-			' 次 · 唯一域名 ' + fmtNum(sum.unique_domains) +
-			' · 活跃终端 ' + fmtNum(sum.unique_clients);
-		if (Number(sum.block_hits || 0) > 0)
-			metaText += ' · SQM 阻断 ' + fmtNum(sum.block_hits) + ' 次';
-
-		var bar = E('div', { 'class': 'zaudit-overview-bar' }, [
-			E('div', { 'class': 'zaudit-overview-main' }, [
-				E('div', { 'class': 'zaudit-overview-title' }, '审计态势总览'),
-				E('div', { 'class': 'zaudit-overview-sub' }, metaText)
-			]),
-			E('label', { 'class': 'zaudit-overview-window' }, [
-				E('span', {}, '统计窗口'),
-				windowSel
-			]),
-			E('div', { 'class': 'zaudit-export-actions' }, [
-				E('button', {
-					'type': 'button',
-					'class': 'cbi-button zaudit-btn-ghost',
-					click: function() { self.exportText('records', 'zte-audit-records.jsonl'); }
-				}, '导出 JSONL'),
-				E('button', {
-					'type': 'button',
-					'class': 'cbi-button zaudit-btn-ghost',
-					click: function() { self.exportText('logs', 'zte-audit-logs.jsonl'); }
-				}, '导出日志'),
-				E('button', {
-					'type': 'button',
-					'class': 'cbi-button zaudit-btn-ghost',
-					click: function() { self.exportMetrics(); }
-				}, 'Prometheus')
-			])
-		]);
-
-		var hasHits = Number(sum.total_hits || 0) > 0;
-		var legendItems = CHART_SERIES.map(function(series) {
-			return E('span', { 'class': 'zaudit-legend-item' }, [
-				E('span', { 'class': 'zaudit-legend-swatch zaudit-bg-' + series.key }),
-				E('span', {}, series.label)
-			]);
-		}).concat([
-			E('span', { 'class': 'zaudit-legend-item' }, [
-				E('span', { 'class': 'zaudit-legend-dotmark' }),
-				E('span', {}, 'SQM 阻断')
-			])
-		]);
-
-		var modeBtns = [ [ 'area', '面积趋势' ], [ 'bar', '柱状对比' ] ].map(function(m) {
-			return E('button', {
-				'type': 'button',
-				'class': 'zaudit-seg-btn' + (self.trendMode === m[0] ? ' is-active' : ''),
-				click: function() {
-					if (self.trendMode === m[0])
-						return;
-					self.trendMode = m[0];
-					self.refreshDomOnly();
-				}
-			}, m[1]);
-		});
-
-		var trendCard = E('div', { 'class': 'zaudit-card zaudit-chart-card zaudit-span-2' }, [
-			E('div', { 'class': 'zaudit-card-head' }, [
-				E('span', {}, '协议活动趋势'),
-				E('span', { 'class': 'zaudit-card-sub' },
-					'按时间桶聚合（每桶约 ' + fmtNum(Math.round(Number(sum.bucket_sec || 60) / 60 * 10) / 10) +
-					' 分钟）· 悬停查看分项')
-			]),
-			E('div', { 'class': 'zaudit-seg' }, modeBtns),
-			hasHits ? rawSvg('div', { 'class': 'zaudit-chart' }, buildTrendSvg(sum, self.trendMode)) :
-				E('div', { 'class': 'zaudit-chart' }, [
-					E('div', { 'class': 'zaudit-chart-empty' }, '当前统计窗口内暂无协议活动记录')
-				]),
-			E('div', { 'class': 'zaudit-legend' }, legendItems)
-		]);
-
-		var protoTotal = Number(sum.dns_hits || 0) + Number(sum.http_hits || 0) +
-			Number(sum.tls_hits || 0) + Number(sum.quic_hits || 0) + Number(sum.l4_hits || 0);
-		var protoRows = [
-			[ 'DNS', 'dns_hits', 'zaudit-bg-dns' ],
-			[ 'HTTP', 'http_hits', 'zaudit-bg-http' ],
-			[ 'TLS', 'tls_hits', 'zaudit-bg-tls' ],
-			[ 'QUIC', 'quic_hits', 'zaudit-bg-quic' ],
-			[ 'L4', 'l4_hits', 'zaudit-bg-l4' ]
-		];
-		var donutLegendRows = protoRows.map(function(row) {
-			var val = Number(sum[row[1]] || 0);
-			var pct = protoTotal > 0 ? (val * 100 / protoTotal).toFixed(1) + '%' : '0.0%';
-
-			return E('div', { 'class': 'zaudit-legend-row' }, [
-				E('span', { 'class': 'zaudit-legend-swatch ' + row[2] }),
-				E('span', { 'class': 'zaudit-legend-name' }, row[0]),
-				E('span', { 'class': 'zaudit-legend-val' }, fmtNum(val)),
-				E('span', { 'class': 'zaudit-legend-pct' }, pct)
-			]);
-		});
-		var donutLegend = E('div', { 'class': 'zaudit-donut-legend' }, donutLegendRows);
-
-		var donutCard = E('div', { 'class': 'zaudit-card' }, [
-			E('div', { 'class': 'zaudit-card-head' }, [
-				E('span', {}, '协议分布'),
-				E('span', { 'class': 'zaudit-card-sub' }, '按命中次数占比')
-			]),
-			E('div', { 'class': 'zaudit-donut-wrap' }, [
-				rawSvg('div', { 'class': 'zaudit-donut-chart', 'data-role': 'donut' }, buildDonutSvg(sum)),
-				donutLegend
-			])
-		]);
-		self._donutLegendRows = donutLegendRows;
-
-		var domains = sum.top_domains || [];
-		var maxDomHits = 1;
-
-		domains.forEach(function(d) {
-			if (Number(d.hits || 0) > maxDomHits)
-				maxDomHits = Number(d.hits);
-		});
-		var domainRows = domains.length ? domains.map(function(d, idx) {
-			var pct = Math.max(3, Math.round(Number(d.hits || 0) * 100 / maxDomHits));
-
-			return E('div', { 'class': 'zaudit-rank-row' }, [
-				E('span', { 'class': 'zaudit-rank-idx' }, String(idx + 1)),
-				E('div', { 'class': 'zaudit-rank-main' }, [
-					E('div', { 'class': 'zaudit-rank-top' }, [
-						E('button', {
-							'type': 'button',
-							'class': 'zaudit-linkbtn zaudit-rank-label',
-							click: function() {
-								self.activeTab = 'stream';
-								self.filterWindow = self.overviewWindow;
-								self.applyFilter({ q: d.host });
-							}
-						}, d.host),
-						E('span', { 'class': 'zaudit-rank-val' },
-							fmtNum(d.hits) + (Number(d.block || 0) > 0 ? ' · 阻断 ' + fmtNum(d.block) : ''))
-					]),
-					E('div', { 'class': 'zaudit-bar-track' }, [
-						E('span', { 'class': 'zaudit-bar-fill zaudit-bar-fill-domain', style: 'width:' + pct + '%;' })
-					])
-				])
-			]);
-		}) : [ E('div', { 'class': 'zaudit-empty-inline' }, '当前窗口暂无域名或 SNI 记录。') ];
-
-		var domainCard = E('div', { 'class': 'zaudit-card' }, [
-			E('div', { 'class': 'zaudit-card-head' }, [
-				E('span', {}, '热门域名 / SNI'),
-				E('span', { 'class': 'zaudit-card-sub' }, 'Top ' + domains.length + ' · 点击查看行为流')
-			]),
-			E('div', { 'class': 'zaudit-rank-list' }, domainRows)
-		]);
-
-		var clients = sum.top_clients || [];
-		var maxCliHits = 1;
-
-		clients.forEach(function(c) {
-			if (Number(c.hits || 0) > maxCliHits)
-				maxCliHits = Number(c.hits);
-		});
-		var clientRows = clients.length ? clients.map(function(c, idx) {
-			var pct = Math.max(3, Math.round(Number(c.hits || 0) * 100 / maxCliHits));
-			var label = c.hostname ? c.hostname : (c.mac || '-');
-
-			return E('div', { 'class': 'zaudit-rank-row' }, [
-				E('span', { 'class': 'zaudit-rank-idx' }, String(idx + 1)),
-				E('div', { 'class': 'zaudit-rank-main' }, [
-					E('div', { 'class': 'zaudit-rank-top' }, [
-						E('button', {
-							'type': 'button',
-							'class': 'zaudit-linkbtn zaudit-rank-label',
-							click: function() {
-								self.activeTab = 'stream';
-								self.filterWindow = self.overviewWindow;
-								self.applyFilter({ mac: c.mac });
-							}
-						}, label),
-						E('span', { 'class': 'zaudit-rank-sub' }, c.mac || ''),
-						E('span', { 'class': 'zaudit-rank-val' },
-							fmtNum(c.hits) + (Number(c.block || 0) > 0 ? ' · 阻断 ' + fmtNum(c.block) : ''))
-					]),
-					E('div', { 'class': 'zaudit-bar-track' }, [
-						E('span', { 'class': 'zaudit-bar-fill zaudit-bar-fill-client', style: 'width:' + pct + '%;' })
-					])
-				])
-			]);
-		}) : [ E('div', { 'class': 'zaudit-empty-inline' }, '当前窗口暂无活跃终端记录。') ];
-
-		var clientCard = E('div', { 'class': 'zaudit-card' }, [
-			E('div', { 'class': 'zaudit-card-head' }, [
-				E('span', {}, '活跃终端排行'),
-				E('span', { 'class': 'zaudit-card-sub' }, 'Top ' + clients.length + ' · 点击查看终端行为')
-			]),
-			E('div', { 'class': 'zaudit-rank-list' }, clientRows)
-		]);
-
-		var topRules = sum.top_rules || [];
-		var ruleRows = topRules.length ? topRules.map(function(r, idx) {
-			return E('div', { 'class': 'zaudit-rank-row' }, [
-				E('span', { 'class': 'zaudit-rank-idx' }, String(idx + 1)),
-				E('div', { 'class': 'zaudit-rank-main' }, [
-					E('div', { 'class': 'zaudit-rank-top' }, [
-						E('button', {
-							'type': 'button',
-							'class': 'zaudit-linkbtn zaudit-rank-label',
-							click: function() { self.switchTab('rules'); }
-						}, r.name || r.id || '-'),
-						E('span', { 'class': ruleSeverityClass(r.severity) }, ruleSeverityLabel(r.severity)),
-						E('span', { 'class': 'zaudit-rank-val' }, '命中 ' + fmtNum(r.hits))
-					]),
-					E('div', { 'class': 'zaudit-rank-sub monospace-line' },
-						(r.last_target ? '最近目标: ' + r.last_target + ' · ' : '') +
-						(r.last_ts ? fmtTime(r.last_ts) : ''))
-				])
-			]);
-		}) : [ E('div', { 'class': 'zaudit-empty-inline' }, '当前暂无规则命中（可在“规则与告警”中配置关注规则）。') ];
-
-		var ruleCard = E('div', { 'class': 'zaudit-card' }, [
-			E('div', { 'class': 'zaudit-card-head' }, [
-				E('span', {}, '规则命中态势'),
-				E('span', { 'class': 'zaudit-card-sub' },
-					'启用 ' + fmtNum(sum.rules_enabled || 0) + ' 条 · 累计命中 ' + fmtNum(sum.rule_hits || 0) + ' 次')
-			]),
-			E('div', { 'class': 'zaudit-rank-list' }, ruleRows)
-		]);
-
-		return E('div', { 'class': 'zaudit-stack' }, [
-			bar,
-			trendCard,
-			E('div', { 'class': 'zaudit-overview-grid' }, [ donutCard, domainCard, clientCard, ruleCard ])
-		]);
 	},
 
 	renderStreamTab: function(data) {
@@ -3800,7 +4006,7 @@ return view.extend({
 				label: '维度取值',
 				icon: 'dimension',
 				val: fmtNum(rep.rows),
-				foot: truncated ? '已达 48 项上限，仅保留前 48 项' : '当前维度共 ' + fmtNum(rows.length) + ' 个取值',
+				foot: truncated ? '已达 48 项上限，仅保留命中前 ' + fmtNum(rows.length) + ' 项' : '当前维度共 ' + fmtNum(rows.length) + ' 个取值',
 				tone: truncated ? 'is-warn' : ''
 			},
 			{
@@ -3823,7 +4029,7 @@ return view.extend({
 				label: '完整性校验',
 				icon: 'integrity',
 				val: crcHex ? crcHex.slice(0, 4) + ' ' + crcHex.slice(4) : '—',
-				foot: truncated ? '已按上限截断 · 需注意' : '完整 · CRC32 指纹可复核',
+				foot: truncated ? '行数已截断 · CRC 仍可校验' : '完整 · CRC32 指纹可复核',
 				tone: truncated ? 'is-warn' : 'is-ok',
 				mono: true
 			}
@@ -3854,7 +4060,8 @@ return view.extend({
 
 		var chartSub = meta.desc;
 		if (dim !== 'hour' && rows.length > REPORT_CHART_TOP)
-			chartSub += ' · 图表展示前 ' + REPORT_CHART_TOP + ' 项，完整 ' + rows.length + ' 项见下表';
+			chartSub += ' · 图表展示前 ' + REPORT_CHART_TOP + ' 项，' +
+				(truncated ? '命中前 ' : '完整 ') + rows.length + ' 项见下表';
 		if (dim === 'hour' && rows.length === 1)
 			chartSub += ' · 当前仅 1 个活动小时，多个小时后将展示连续走势';
 
@@ -3904,7 +4111,7 @@ return view.extend({
 			if (truncated)
 				insights.push(E('span', { 'class': 'zaudit-insight is-warn' }, [
 					E('span', { 'class': 'zaudit-insight-dot', 'aria-hidden': 'true' }),
-					E('span', {}, '维度取值超过上限，明细仅保留前 ' + fmtNum(rows.length) + ' 项')
+					E('span', {}, '维度取值超过上限，明细仅保留命中前 ' + fmtNum(rows.length) + ' 项')
 				]));
 		}
 		var insightRow = insights.length ? E('div', { 'class': 'zaudit-report-insights' }, insights) : null;
@@ -4491,70 +4698,200 @@ return view.extend({
 		]);
 	},
 
-	buildDom: function(data) {
+	workspaceDef: function(tab) {
+		var map = {
+			stream: { label: '实时行为流', desc: '按命令条筛选条件实时呈现的审计记录明细，可下钻到单条记录' },
+			clients: { label: '终端行为画像', desc: '按终端聚合的域名画像、协议构成与风险统计' },
+			domains: { label: '热门域名排行', desc: '按域名聚合的访问热度、协议分布与阻断情况' },
+			report: { label: '合规报表', desc: '多维度统计报表、图表下钻与合规导出' },
+			admission: { label: '终端准入', desc: '终端准入授权台账与状态流转' },
+			rules: { label: '规则与告警', desc: '审计规则配置、命中统计与运行日志' },
+			settings: { label: '引擎与 NPU 协同设置', desc: '采集引擎参数、持久化与企业对接设置' }
+		};
+
+		return map[tab] || { label: '明细工作台', desc: '' };
+	},
+
+	buildWorkspacePanel: function(data) {
+		if (this.activeTab === 'clients')
+			return this.renderClientsTab(data);
+		if (this.activeTab === 'domains')
+			return this.renderDomainsTab(data);
+		if (this.activeTab === 'report')
+			return this.renderReportTab(data);
+		if (this.activeTab === 'admission')
+			return this.renderAdmissionTab(data);
+		if (this.activeTab === 'rules')
+			return this.renderRulesTab(data);
+		if (this.activeTab === 'settings')
+			return this.renderSettingsTab();
+		return this.renderStreamTab(data);
+	},
+
+	buildWorkspaceTabs: function(data) {
 		var self = this;
+		var st = data.status || {};
+		var tabsDef = [
+			[ 'stream', '实时行为流', null ],
+			[ 'clients', '终端行为画像', data.status && data.status.running ? Number(st.active_clients || 0) : null ],
+			[ 'domains', '热门域名排行', null ],
+			[ 'report', '合规报表', null ],
+			[ 'admission', '终端准入', Number(st.admission_unknown || 0) > 0 ? fmtNum(st.admission_unknown) : null ],
+			[ 'rules', '规则与告警', Number(st.rule_alerts || 0) > 0 ? fmtNum(st.rule_alerts) : (Number(st.rules_invalid || 0) > 0 ? '!' : null) ],
+			[ 'settings', '引擎与 NPU 协同设置', null ]
+		];
+		var tabButtons = tabsDef.map(function(t) {
+			var active = self.activeTab === t[0];
+
+			return E('button', {
+				'type': 'button',
+				role: 'tab',
+				id: 'zaudit-tab-' + t[0],
+				'aria-selected': active ? 'true' : 'false',
+				'aria-controls': 'zaudit-panel-' + t[0],
+				tabindex: active ? '0' : '-1',
+				'class': 'zaudit-tab' + (active ? ' active' : '') + (t[0] === 'rules' && t[2] === '!' ? ' has-warn' : ''),
+				click: function() { self.openWorkspace(t[0]); },
+				keydown: function(ev) {
+					var keys = [ 'stream', 'clients', 'domains', 'report', 'admission', 'rules', 'settings' ];
+					var pos = keys.indexOf(self.activeTab);
+					var next = -1;
+
+					if (ev.key === 'ArrowRight') next = (pos + 1) % keys.length;
+					else if (ev.key === 'ArrowLeft') next = (pos + keys.length - 1) % keys.length;
+					else if (ev.key === 'Home') next = 0;
+					else if (ev.key === 'End') next = keys.length - 1;
+					if (next >= 0) {
+						ev.preventDefault();
+						self.openWorkspace(keys[next]);
+						var nb = self.rootEl && self.rootEl.querySelector('#zaudit-tab-' + keys[next]);
+
+						if (nb)
+							nb.focus();
+					}
+				}
+			}, nonNull([
+				t[1],
+				t[2] != null ? E('span', { 'class': 'zaudit-tab-badge' + (t[2] === '!' ? ' is-warn' : '') }, String(t[2])) : null
+			]));
+		});
+
+		return E('div', { 'class': 'zaudit-tabs', role: 'tablist', 'aria-label': '明细视图切换' }, tabButtons);
+	},
+
+	consoleCtx: function() {
+		return {
+			host: this,
+			fmtNum: fmtNum,
+			fmtTime: fmtTime,
+			fmtClock: fmtClock,
+			fmtCompact: fmtCompact,
+			fmtAxis: fmtAxis,
+			fmtUptime: fmtUptime,
+			buildTrendSvg: buildTrendSvg,
+			buildDonutSvg: buildDonutSvg,
+			catNames: SQM_CAT_NAMES,
+			portHints: REPORT_PORT_HINTS
+		};
+	},
+
+	/* Publish the measured command bar height so the module rail can
+	 * stay anchored right below it while scrolling. */
+	syncConsoleMetrics: function() {
+		if (!this.rootEl)
+			return;
+		var bar = this.rootEl.querySelector('.zac-cmdbar');
+
+		if (!bar)
+			return;
+		var h = Math.round(bar.getBoundingClientRect().height);
+
+		if (h > 0)
+			this.rootEl.style.setProperty('--zac-cmdbar-h', h + 'px');
+	},
+
+	openModule: function(key) {
+		if (!key || this.consoleModule === key)
+			return;
+		this.consoleModule = key;
+		this._sig = '';
+		this.refreshDomOnly();
+		this.refreshView(true);
+	},
+
+	openWorkspace: function(tab) {
+		var prevMod = this.consoleModule;
+		this.consoleModule = 'workspace';
+		if (prevMod === 'workspace' && this.activeTab === tab) {
+			this.refreshDomOnly();
+			return;
+		}
+		this.activeTab = tab;
+		if (tab === 'rules')
+			this.ensureRulesDraft();
+		this._sig = '';
+		this.refreshDomOnly();
+		this.refreshView(true);
+	},
+
+	drillToStream: function(patch) {
+		this.consoleModule = 'workspace';
+		this.activeTab = 'stream';
+		this.applyFilter(patch);
+	},
+
+	drillProto: function(proto) {
+		this.drillToStream({ proto: proto });
+	},
+
+	drillDomain: function(host) {
+		this.drillToStream({ q: host });
+	},
+
+	drillClient: function(mac) {
+		this.drillToStream({ mac: mac });
+	},
+
+	drillAction: function(action) {
+		this.drillToStream({ action: action });
+	},
+
+	drillPort: function(port) {
+		this.drillToStream({ q: String(port || '') });
+	},
+
+	workspaceBadge: function(tab, st) {
+		switch (tab) {
+		case 'clients':
+			return st && st.running ? Number(st.active_clients || 0) : null;
+		case 'rules':
+			return Number(st.rule_alerts || 0) > 0 ? fmtNum(st.rule_alerts)
+				: (Number(st.rules_invalid || 0) > 0 ? '!' : null);
+		case 'admission':
+			return Number(st.admission_unknown || 0) > 0 ? fmtNum(st.admission_unknown) : null;
+		default:
+			return null;
+		}
+	},
+
+	notifyDraftPending: function() {
+		ui.addTimeLimitedNotification(null,
+			E('p', '引擎设置页有未保存的更改，请先保存或还原后再切换审计总开关。'), 3000, 'notice');
+	},
+
+	buildDom: function(data) {
 		if (!data)
 			data = emptyData({ running: 0, enabled: 0 });
 		this.lastData = data;
 		var st = data.status || {};
-		var running = !!st.running && !!st.enabled;
 		var sid = resolveAuditSection(false);
 		var uciEnabled = uci.get('zte_audit', sid, 'enabled') === '1';
+
+		this.uciEnabled = uciEnabled;
+		this.exportMaxLines = Number(st.export_max_lines || 256);
+
 		var alerts = this.computeAlerts(data);
-
-		var updatedEl = E('span', { 'class': 'zaudit-updated', 'data-role': 'updated' },
-			this.lastUpdated ? '更新于 ' + fmtTime(Math.floor(this.lastUpdated / 1000), false) : '尚未刷新');
-
-		var banner = E('div', { 'class': 'zaudit-banner' + (running ? '' : ' is-off') }, [
-			E('div', { 'class': 'zaudit-banner-main' }, [
-				E('div', { 'class': 'zaudit-title-row' }, [
-					E('span', { 'class': 'zaudit-dot' + (running ? '' : ' off'), 'aria-hidden': 'true' }),
-					E('span', {}, running
-						? 'NPU 协同零轮询行为审计运行中（首包提取 + ZCAM/SE-HASH 硬卸载）'
-						: (uciEnabled ? '审计已启用但守护进程未响应' : 'NPU 行为审计待机中（内核 Static Key = NOP · 0 KiB 动态内存）'))
-				]),
-				E('div', { 'class': 'zaudit-sub' }, running
-					? ('NPU 硬卸载流表: ZCAM ' + fmtNum(st.hw_zcam_flows) + ' 条 / SE-HASH ' + fmtNum(st.hw_ddr_flows) +
-					   ' 条 · RFC 9001/9369 ARMv8-CE 双自检: ' + (st.selftest_ok ? '通过' : '未就绪') +
-					   ' · 会话聚合合并: ' + fmtNum(st.dedup_merged) + ' 次' +
-					   (st.uptime_sec ? ' · 已运行 ' + fmtUptime(st.uptime_sec) : ''))
-					: '默认不注册任何 Netfilter 钩子，对吞吐量与现有功能零开销零干扰；点击右侧按钮可一键启用。')
-			]),
-			E('div', { 'class': 'zaudit-banner-actions' }, [
-				updatedEl,
-				E('label', { 'class': 'zaudit-auto-toggle' }, [
-					E('input', {
-						type: 'checkbox',
-						checked: this.autoRefresh ? 'checked' : null,
-						change: function(ev) { self.autoRefresh = ev.target.checked; }
-					}),
-					E('span', {}, '自动刷新')
-				]),
-				E('button', {
-					'type': 'button',
-					'class': 'cbi-button zaudit-btn-ghost',
-					title: '立即刷新状态与记录',
-					click: function() { self.refreshView(true); }
-				}, this._loading ? '刷新中…' : '刷新'),
-				E('button', {
-					'type': 'button',
-					'class': running ? 'cbi-button cbi-button-reset' : 'cbi-button cbi-button-apply',
-					disabled: this._saving ? 'disabled' : null,
-					click: function() {
-						if (self._saving)
-							return;
-						if (self.activeTab === 'settings' && self._draft && self.draftDirty()) {
-							ui.addTimeLimitedNotification(null,
-								E('p', '引擎设置页有未保存的更改，请先保存或还原后再切换审计总开关。'), 3000, 'notice');
-							return;
-						}
-						var s = self.readUciSettings();
-						s.enabled = !(running || uciEnabled);
-						self.saveSettings(s);
-					}
-				}, this._saving ? '处理中…' : (running ? '停用审计 (释放内存)' : '一键启用 NPU 审计'))
-			])
-		]);
+		var ctx = this.consoleCtx();
 
 		var alertEl = alerts.length ? E('div', { 'class': 'zaudit-alerts', 'aria-live': 'polite' }, alerts.map(function(a) {
 			return E('div', { 'class': 'zaudit-alert is-' + a.level }, nonNull([
@@ -4571,174 +4908,74 @@ return view.extend({
 			]));
 		})) : null;
 
-		var kpiDef = [
-			{
-				label: '捕获连接 / 聚合事件',
-				val: fmtNum(st.total_events),
-				foot: '内存保留 ' + fmtNum(st.stored_records) + ' / ' + fmtNum(st.max_records || 0) + ' 条',
-				title: '查看全部行为流',
-				action: function() {
-					self.filterMac = '';
-					self.filterProto = '';
-					self.filterAction = '';
-					self.filterQuery = '';
-					self.filterWindow = 0;
-					self.filterSort = 'time_desc';
-					self.page = 1;
-					self.activeTab = 'stream';
-					self.refreshView(true);
-				}
-			},
-			{
-				label: 'QUIC v1/v2 (HTTP/3)',
-				val: fmtNum(st.quic_hits),
-				foot: '后量子 2 包拼接 ' + fmtNum(st.pq_2pkt_hits) + ' 次',
-				title: '筛选 QUIC 行为',
-				action: function() {
-					self.activeTab = 'stream';
-					self.applyFilter({ proto: 'QUIC' });
-				}
-			},
-			{
-				label: 'TLS / HTTP 网站流',
-				val: fmtNum(Number(st.tls_hits || 0) + Number(st.http_hits || 0)),
-				foot: 'ECH 加密扩展 ' + fmtNum(st.ech_hits) + ' 次',
-				title: '筛选 TLS 行为',
-				action: function() {
-					self.activeTab = 'stream';
-					self.applyFilter({ proto: 'TLS' });
-				}
-			},
-			{
-				label: 'DNS 查询',
-				val: fmtNum(st.dns_hits),
-				foot: '识别唯一域名 ' + fmtNum(st.unique_domains) + ' 个',
-				title: '筛选 DNS 行为',
-				action: function() {
-					self.activeTab = 'stream';
-					self.applyFilter({ proto: 'DNS' });
-				}
-			},
-			{
-				label: '活跃终端',
-				val: fmtNum(st.active_clients),
-				foot: '查看终端行为画像 →',
-				title: '打开终端画像',
-				action: function() { self.switchTab('clients'); }
-			},
-			{
-				label: '规则告警 / SQM 阻断',
-				val: fmtNum(st.rule_alerts) + ' / ' + fmtNum(st.sqm_block_hits),
-				foot: '规则 ' + fmtNum(st.rules_enabled || 0) + '/' + fmtNum(st.rules_total || 0) + ' 启用 · 溢出丢弃 ' + fmtNum(st.dropped_ring),
-				title: '打开规则与告警',
-				action: function() { self.switchTab('rules'); }
-			}
-		];
+		var modTitle, modDesc, content;
 
-		var kpis = E('div', { 'class': 'zaudit-kpis' }, kpiDef.map(function(k) {
-			return E('button', {
-				'type': 'button',
-				'class': 'zaudit-kpi',
-				title: k.title,
-				click: k.action
-			}, [
-				E('div', { 'class': 'zaudit-kpi-label' }, k.label),
-				E('div', { 'class': 'zaudit-kpi-val' }, k.val),
-				E('div', { 'class': 'zaudit-kpi-foot' }, k.foot)
+		if (this.consoleModule === 'workspace') {
+			var ws = this.workspaceDef(this.activeTab);
+
+			modTitle = ws.label;
+			modDesc = ws.desc;
+			content = E('div', { 'class': 'zac-workspace' }, [
+				this.buildWorkspaceTabs(data),
+				E('div', {
+					'class': 'zaudit-panel',
+					role: 'tabpanel',
+					id: 'zaudit-panel-' + this.activeTab,
+					'aria-labelledby': 'zaudit-tab-' + this.activeTab
+				}, [ this.buildWorkspacePanel(data) ])
 			]);
-		}));
+		} else {
+			var info = zconsole.moduleInfo(this.consoleModule) ||
+				{ label: '控制台', desc: '' };
 
-		var tabsDef = [
-			[ 'overview', '态势总览', null ],
-			[ 'stream', '实时行为流', null ],
-			[ 'clients', '终端行为画像', data.status && data.status.running ? Number(st.active_clients || 0) : null ],
-			[ 'domains', '热门域名排行', null ],
-			[ 'rules', '规则与告警', Number(st.rule_alerts || 0) > 0 ? fmtNum(st.rule_alerts) : (Number(st.rules_invalid || 0) > 0 ? '!' : null) ],
-			[ 'report', '合规报表', null ],
-			[ 'admission', '终端准入', Number(st.admission_unknown || 0) > 0 ? fmtNum(st.admission_unknown) : null ],
-			[ 'settings', '引擎与 NPU 协同设置', null ]
-		];
-		var tabButtons = tabsDef.map(function(t) {
-			var active = self.activeTab === t[0];
-			return E('button', {
-				'type': 'button',
-				role: 'tab',
-				id: 'zaudit-tab-' + t[0],
-				'aria-selected': active ? 'true' : 'false',
-				'aria-controls': 'zaudit-panel-' + t[0],
-				tabindex: active ? '0' : '-1',
-				'class': 'zaudit-tab' + (active ? ' active' : '') + (t[0] === 'rules' && t[2] === '!' ? ' has-warn' : ''),
-				click: function() { self.switchTab(t[0]); },
-				keydown: function(ev) {
-					var keys = [ 'overview', 'stream', 'clients', 'domains', 'rules', 'report', 'admission', 'settings' ];
-					var pos = keys.indexOf(self.activeTab);
-					var next = -1;
-					if (ev.key === 'ArrowRight') next = (pos + 1) % keys.length;
-					else if (ev.key === 'ArrowLeft') next = (pos + keys.length - 1) % keys.length;
-					else if (ev.key === 'Home') next = 0;
-					else if (ev.key === 'End') next = keys.length - 1;
-					if (next >= 0) {
-						ev.preventDefault();
-						self.switchTab(keys[next]);
-						var nb = self.rootEl && self.rootEl.querySelector('#zaudit-tab-' + keys[next]);
-						if (nb) nb.focus();
-					}
-				}
-			}, nonNull([
-				t[1],
-				t[2] != null ? E('span', { 'class': 'zaudit-tab-badge' + (t[2] === '!' ? ' is-warn' : '') }, String(t[2])) : null
-			]));
-		});
-		var tabs = E('div', { 'class': 'zaudit-tabs', role: 'tablist', 'aria-label': '审计视图切换' }, tabButtons);
+			modTitle = info.label;
+			modDesc = info.desc;
+			content = zconsole.renderModule(ctx, data);
+		}
 
-		var body;
-		if (this.activeTab === 'overview')
-			body = this.renderOverviewTab(data);
-		else if (this.activeTab === 'clients')
-			body = this.renderClientsTab(data);
-		else if (this.activeTab === 'domains')
-			body = this.renderDomainsTab(data);
-		else if (this.activeTab === 'report')
-			body = this.renderReportTab(data);
-		else if (this.activeTab === 'admission')
-			body = this.renderAdmissionTab(data);
-		else if (this.activeTab === 'rules')
-			body = this.renderRulesTab(data);
-		else if (this.activeTab === 'settings')
-			body = this.renderSettingsTab();
-		else
-			body = this.renderStreamTab(data);
+		var modhead = E('div', { 'class': 'zac-modhead' }, [
+			E('div', { 'class': 'zac-modhead-main' }, [
+				E('h2', { 'class': 'zac-modhead-title' }, modTitle),
+				E('div', { 'class': 'zac-modhead-desc' }, modDesc)
+			])
+		]);
 
-		var panel = E('div', {
-			'class': 'zaudit-panel',
-			role: 'tabpanel',
-			id: 'zaudit-panel-' + this.activeTab,
-			'aria-labelledby': 'zaudit-tab-' + this.activeTab
-		}, [ body ]);
+		return E('div', { 'class': 'zaudit-root zac-root' + (this._loading ? ' is-loading' : '') }, [
+			E('div', { 'class': 'zac-shell' }, nonNull([
+				zconsole.renderCommandBar(ctx, data),
+				alertEl,
+				E('div', { 'class': 'zac-body' }, [
+					zconsole.renderNav(ctx, data),
+					E('div', { 'class': 'zac-stage' }, [ modhead, content ])
+				])
+			]))
+		]);
+	},
 
-		return E('div', { 'class': 'zaudit-root' + (this._loading ? ' is-loading' : '') }, nonNull([
-			banner,
-			alertEl,
-			kpis,
-			tabs,
-			panel
-		]));
+	applyRootDom: function(nextRoot) {
+		if (!this.rootEl || !nextRoot)
+			return;
+		var state = captureUiState(this.rootEl);
+		dom.content(this.rootEl, Array.from(nextRoot.childNodes));
+		this.rootEl.classList.toggle('is-loading', !!this._loading);
+		restoreUiState(this.rootEl, state);
+		this.attachInteractions();
 	},
 
 	refreshDomOnly: function() {
 		if (!this.rootEl)
 			return;
 		var data = this.lastData || emptyData({ running: 0, enabled: 0 });
-		dom.content(this.rootEl, Array.from(this.buildDom(data).childNodes));
-		this.attachInteractions();
+		this.applyRootDom(this.buildDom(data));
 	},
 
 	dataSignature: function(data) {
 		return JSON.stringify({
-			state: [ this.activeTab, this.page, this.pageSize, this.filterMac, this.filterProto,
-				 this.filterAction, this.filterQuery, this.filterWindow, this.filterSort,
-				 this.overviewWindow, this.trendMode, this.logScope, this.reportDim,
-				 this.reportWindow, this._lastError, this._saving, this._loading ],
+			state: [ this.consoleModule, this.rankDim, this.activeTab, this.page, this.pageSize,
+				 this.filterMac, this.filterProto, this.filterAction, this.filterQuery,
+				 this.filterWindow, this.filterSort, this.overviewWindow, this.trendMode,
+				 this.logScope, this.reportDim, this.reportWindow,
+				 this._lastError, this._saving, this._loading ],
 			data: data
 		});
 	},
@@ -4746,22 +4983,41 @@ return view.extend({
 	attachInteractions: function() {
 		if (!this.rootEl || !this.lastData)
 			return;
-		if (this.activeTab === 'overview') {
-			var chart = this.rootEl.querySelector('.zaudit-chart');
+		this.syncConsoleMetrics();
+		if (typeof ResizeObserver !== 'undefined') {
+			if (this._barObserver) {
+				try { this._barObserver.disconnect(); } catch (e) {}
+				this._barObserver = null;
+			}
+			var bar = this.rootEl.querySelector('.zac-cmdbar');
+			if (bar) {
+				var self = this;
+				this._barObserver = new ResizeObserver(function() {
+					self.syncConsoleMetrics();
+				});
+				this._barObserver.observe(bar);
+			}
+		}
+		if (this.consoleModule === 'workspace') {
+			if (this.activeTab === 'report') {
+				var reportChart = this.rootEl.querySelector('[data-role="report-chart"]');
+
+				if (reportChart)
+					attachReportChartInteractions(reportChart, this);
+				this.applyReportFilter();
+			}
+			return;
+		}
+		if (this.consoleModule === 'dashboard' || this.consoleModule === 'traffic') {
+			var chart = this.rootEl.querySelector('.zac-chart');
 			var summary = this.lastData.summary;
 
 			if (chart && summary)
 				attachChartInteractions(chart, summary);
 			var donut = this.rootEl.querySelector('[data-role="donut"]');
+
 			if (donut && summary)
 				attachDonutInteractions(donut, summary, this._donutLegendRows || []);
-		}
-		if (this.activeTab === 'report') {
-			var reportChart = this.rootEl.querySelector('[data-role="report-chart"]');
-
-			if (reportChart)
-				attachReportChartInteractions(reportChart, this);
-			this.applyReportFilter();
 		}
 	},
 
@@ -4772,8 +5028,7 @@ return view.extend({
 		var gen = ++this._reqGen;
 		this._inFlight = true;
 		this._loading = true;
-		if (this.rootEl)
-			this.rootEl.classList.add('is-loading');
+		this.setLoadingUi(true);
 		return this.fetchLive().then(function(data) {
 			if (gen !== self._reqGen)
 				return;
@@ -4784,25 +5039,16 @@ return view.extend({
 			var sig = self.dataSignature(data);
 			if (sig === self._sig && self.rootEl) {
 				self.lastData = data;
-				var upd = self.rootEl.querySelector('[data-role="updated"]');
-				if (upd)
-					upd.textContent = '更新于 ' + fmtTime(Math.floor(self.lastUpdated / 1000), false);
-				self.rootEl.classList.remove('is-loading');
+				self.setLoadingUi(false);
+				self.updateClock();
 				return;
 			}
 			self._sig = sig;
 			self.lastData = data;
 			if (self.rootEl) {
-				var tabId = document.activeElement && document.activeElement.id;
-				var keepTabFocus = typeof tabId === 'string' && tabId.indexOf('zaudit-tab-') === 0;
-				dom.content(self.rootEl, Array.from(self.buildDom(data).childNodes));
-				self.rootEl.classList.remove('is-loading');
-				self.attachInteractions();
-				if (keepTabFocus) {
-					var tb = self.rootEl.querySelector('#zaudit-tab-' + self.activeTab);
-					if (tb)
-						tb.focus();
-				}
+				self.applyRootDom(self.buildDom(data));
+				self.setLoadingUi(false);
+				self.updateClock();
 			}
 		}).catch(function(err) {
 			if (gen !== self._reqGen)
@@ -4813,7 +5059,7 @@ return view.extend({
 			self.lastUpdated = Date.now();
 			self._sig = '';
 			if (self.rootEl) {
-				self.rootEl.classList.remove('is-loading');
+				self.setLoadingUi(false);
 				self.refreshDomOnly();
 			}
 		});
@@ -4822,28 +5068,37 @@ return view.extend({
 	render: function(data) {
 		var self = this;
 		this.lastData = data;
+		this.lastUpdated = Date.now();
 		this.rootEl = this.buildDom(data);
+		activeAuditView = this;
+		bindGlobalAuditHandlers();
+		this.startClock();
 		this.attachInteractions();
 
 		poll.add(function() {
 			if (!self.rootEl || !document.body.contains(self.rootEl))
 				return Promise.resolve();
-			if (!self.autoRefresh || self._saving)
+			if (!self.autoRefresh || self._saving || document.hidden)
 				return Promise.resolve();
-			if (document.querySelector('.modal'))
+			if (hasOpenAuditModal())
 				return Promise.resolve();
-			if (self.activeTab === 'settings' || self.activeTab === 'report')
-				return Promise.resolve();
-			if (self.activeTab === 'rules' && self.rulesDirty())
+			if (self.consoleModule === 'workspace') {
+				if (self.activeTab === 'settings' || self.activeTab === 'report')
+					return Promise.resolve();
+				if (self.activeTab === 'rules' && self.rulesDirty())
+					return Promise.resolve();
+			}
+			/* Do not redraw under a hovered chart; the tooltip would flicker. */
+			if (self.rootEl.querySelector('.zac-chart:hover, [data-role="report-chart"]:hover'))
 				return Promise.resolve();
 			var ae = document.activeElement;
-			if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT' || ae.tagName === 'TEXTAREA'))
+			if (ae && (/^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName) || ae.isContentEditable))
 				return Promise.resolve();
 			return self.refreshView(false);
 		}, 5);
 
 		return E('div', { 'class': 'cbi-map' }, [
-			E('h2', {}, '网络行为审计'),
+			E('h2', {}, '网络行为审计控制台'),
 			this.rootEl
 		]);
 	},

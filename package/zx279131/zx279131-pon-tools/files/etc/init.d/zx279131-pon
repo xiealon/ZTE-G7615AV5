@@ -6,6 +6,126 @@ START=19
 STOP=91
 
 CALIB_FLAG="/tmp/.zx279131-pon-calib-ok"
+OMCI_PID="/tmp/.zx279131-pon-omci.pid"
+
+omci_loader_stop() {
+	local pid i
+
+	[ -f "$OMCI_PID" ] || return 0
+	pid=$(cat "$OMCI_PID" 2>/dev/null)
+	case "$pid" in
+		''|*[!0-9]*)
+			rm -f "$OMCI_PID"
+			return 0
+			;;
+	esac
+	if [ -r "/proc/$pid/cmdline" ]; then
+		case "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" in
+			*zx279131-pon*) ;;
+			*)
+				rm -f "$OMCI_PID"
+				return 0
+				;;
+		esac
+	fi
+	kill "$pid" 2>/dev/null
+	for i in 1 2 3 4 5; do
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 1
+	done
+	rm -f "$OMCI_PID"
+}
+
+omci_wait_loop() {
+	local stat="$1" omci_ko="$2" omci_wait="$3" uploadcnt="$4"
+	local sn="$5" loid="$6"
+	local sleep_pid state derived key onu elapsed
+
+	trap 'kill "$sleep_pid" 2>/dev/null; exit 0' TERM INT
+	elapsed=0
+	while [ "$elapsed" -lt "$omci_wait" ]; do
+		if [ ! -r "$stat" ]; then
+			sleep 1 &
+			sleep_pid=$!
+			wait "$sleep_pid"
+			sleep_pid=""
+			elapsed=$((elapsed + 1))
+			continue
+		fi
+
+		state=$(sed -n 's/^state[[:space:]]*:[[:space:]]*\(O[0-9][0-9]*\).*/\1/p' "$stat" | head -n 1)
+		derived=$(sed -n 's/^key exchange[[:space:]]*:.*derived=\([01]\).*/\1/p' "$stat" | head -n 1)
+		if [ "$state" = "O5" ] && [ "$derived" = "1" ]; then
+			key=$(sed -n 's/^omci key[[:space:]]*:[[:space:]]*//p' "$stat" | head -n 1 | tr -d ' \r\n')
+			onu=$(sed -n 's/^state[[:space:]]*:.*onu-id[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$stat" | head -n 1)
+			case "$key" in
+				''|*[!0-9a-fA-F]*) key="" ;;
+			esac
+			if [ "${#key}" = "32" ] && [ -n "$onu" ] && \
+			   [ "$key" != "00000000000000000000000000000000" ]; then
+				set -- omcikey="$key" txgem="$onu" uploadcnt="$uploadcnt"
+				[ -n "$sn" ] && set -- "$@" sn="$sn"
+				[ -n "$loid" ] && set -- "$@" loid="$loid"
+				if insmod "$omci_ko" "$@"; then
+					logger -t zx279131-pon "OMCI helper loaded (onu-id $onu)"
+				else
+					logger -t zx279131-pon "OMCI helper insmod failed"
+				fi
+				return 0
+			fi
+		fi
+
+		sleep 1 &
+		sleep_pid=$!
+		wait "$sleep_pid"
+		sleep_pid=""
+		elapsed=$((elapsed + 1))
+	done
+	logger -t zx279131-pon "OMCI helper wait timeout (${omci_wait}s)"
+}
+
+load_omci() {
+	local enabled omci omci_wait uploadcnt mode sn loid stat omci_ko
+
+	config_load pon
+	config_get_bool enabled main enabled 1
+	[ "$enabled" = "1" ] || return 0
+	config_get_bool omci main omci 0
+	[ "$omci" = "1" ] || return 0
+	config_get mode main mode xgpon
+	case "$mode" in
+		xgpon|gpon) ;;
+		*)
+			logger -t zx279131-pon "OMCI helper skipped in $mode mode"
+			return 0
+			;;
+	esac
+	[ -d /sys/module/zx279131_pon ] || return 0
+	[ -d /sys/module/omci1 ] && return 0
+
+	omci_ko="/lib/modules/$(uname -r)/omci1.ko"
+	if [ ! -f "$omci_ko" ]; then
+		logger -t zx279131-pon "OMCI module not found: $omci_ko"
+		return 0
+	fi
+
+	config_get omci_wait main omci_wait 180
+	case "$omci_wait" in
+		''|*[!0-9]*) omci_wait=180 ;;
+	esac
+	config_get uploadcnt main omci_uploadcnt 0
+	case "$uploadcnt" in
+		''|*[!0-9]*) uploadcnt=0 ;;
+	esac
+	config_get sn main serial_number ''
+	config_get loid main loid ''
+
+	omci_loader_stop
+	stat="/sys/kernel/debug/zx279131-pon/status"
+	omci_wait_loop "$stat" "$omci_ko" "$omci_wait" "$uploadcnt" "$sn" "$loid" &
+	OMCI_CHILD_PID=$!
+	echo "$OMCI_CHILD_PID" > "$OMCI_PID"
+}
 
 start() {
 	local enabled sn regid autopoll bosa auto_calibrate calib_settle i2c_bus ko
@@ -13,7 +133,6 @@ start() {
 	config_load pon
 	config_get_bool enabled main enabled 1
 	[ "$enabled" = "1" ] || return 0
-	[ -d /sys/module/zx279131_pon ] && return 0
 	config_get sn main serial_number ''
 	config_get regid main registration_id ''
 	[ -n "$regid" ] || config_get regid main loid ''
@@ -26,42 +145,51 @@ start() {
 	[ -d /sys/kernel/debug ] && \
 		! grep -q ' /sys/kernel/debug ' /proc/mounts && \
 		mount -t debugfs none /sys/kernel/debug 2>/dev/null
-	modprobe i2c-dev 2>/dev/null
-	[ -e "/dev/i2c-${i2c_bus}" ] || mknod "/dev/i2c-${i2c_bus}" c 89 "$i2c_bus" 2>/dev/null
 
-	rm -f "$CALIB_FLAG"
-	if [ "$auto_calibrate" = "1" ] && [ -x /usr/sbin/gn28l95-cal ] && [ -d /etc/pon-calib ]; then
-		if /usr/sbin/gn28l95-cal loadbq /etc/pon-calib >/dev/null 2>&1; then
-			touch "$CALIB_FLAG"
-			case "$calib_settle" in
-				''|*[!0-9]*) calib_settle=5 ;;
-			esac
-			[ "$calib_settle" -gt 0 ] && sleep "$calib_settle"
-		else
-			logger -t zx279131-pon "gn28l95-cal loadbq failed"
+	if [ ! -d /sys/module/zx279131_pon ]; then
+		modprobe i2c-dev 2>/dev/null
+		[ -e "/dev/i2c-${i2c_bus}" ] || mknod "/dev/i2c-${i2c_bus}" c 89 "$i2c_bus" 2>/dev/null
+
+		rm -f "$CALIB_FLAG"
+		if [ "$auto_calibrate" = "1" ] && [ -x /usr/sbin/gn28l95-cal ] && [ -d /etc/pon-calib ]; then
+			if /usr/sbin/gn28l95-cal loadbq /etc/pon-calib >/dev/null 2>&1; then
+				touch "$CALIB_FLAG"
+				case "$calib_settle" in
+					''|*[!0-9]*) calib_settle=5 ;;
+				esac
+				[ "$calib_settle" -gt 0 ] && sleep "$calib_settle"
+			else
+				logger -t zx279131-pon "gn28l95-cal loadbq failed"
+			fi
 		fi
-	fi
 
-	ko="/lib/modules/$(uname -r)/zx279131-pon.ko"
-	if [ ! -f "$ko" ]; then
-		logger -t zx279131-pon "module not found: $ko"
-		return 1
-	fi
+		ko="/lib/modules/$(uname -r)/zx279131-pon.ko"
+		if [ ! -f "$ko" ]; then
+			logger -t zx279131-pon "module not found: $ko"
+			return 1
+		fi
 
-	set -- autopoll="$autopoll" bosa="$bosa"
-	[ -n "$sn" ] && set -- "$@" sn="$sn"
-	[ -n "$regid" ] && set -- "$@" regid="$regid"
-	insmod "$ko" "$@" || {
-		logger -t zx279131-pon "insmod failed"
-		return 1
-	}
+		set -- autopoll="$autopoll" bosa="$bosa"
+		[ -n "$sn" ] && set -- "$@" sn="$sn"
+		[ -n "$regid" ] && set -- "$@" regid="$regid"
+		insmod "$ko" "$@" || {
+			logger -t zx279131-pon "insmod failed"
+			return 1
+		}
+	fi
+	load_omci
 	return 0
 }
 
 stop() {
+	omci_loader_stop
+	if [ -d /sys/module/omci1 ]; then
+		rmmod omci1 || logger -t zx279131-pon "rmmod omci1 failed"
+	fi
 	rm -f "$CALIB_FLAG"
-	[ -d /sys/module/zx279131_pon ] || return 0
-	rmmod zx279131_pon
+	if [ -d /sys/module/zx279131_pon ]; then
+		rmmod zx279131_pon
+	fi
 }
 
 reload() {

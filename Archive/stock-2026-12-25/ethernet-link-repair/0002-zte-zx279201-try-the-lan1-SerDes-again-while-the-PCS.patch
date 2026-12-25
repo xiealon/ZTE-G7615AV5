@@ -1,0 +1,256 @@
+From 8fb2ae39996d3f21d3f84cfdb4b2370fd5e8e69a Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 05:55:46 +0800
+Subject: [PATCH 2/2] zte: zx279201: try the lan1 SerDes again while the PCS
+ stays down
+
+The link between the ZX279201 and the lan1 PHY was only set up when the
+PHY reported a new link. If XMAC3 did not come up then, or lost the PCS
+later, lan1 showed a link but passed nothing until the cable was pulled.
+
+While copper is up look at XMAC3 every two seconds and set it up again
+after two reads in a row that found it down. Stock does the same after
+two seconds. A failed attempt is tried again after 2, 4, 8 ... 60
+seconds. A setup that ends without a PCS link no longer counts as done.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ...9133-v3-zfp-debrand-phy-pon-tnl-mesh.patch | 78 ++++++++++++++-----
+ 1 file changed, 58 insertions(+), 20 deletions(-)
+
+diff --git a/target/linux/zte/patches-7.3/737-net-zx279133-v3-zfp-debrand-phy-pon-tnl-mesh.patch b/target/linux/zte/patches-7.3/737-net-zx279133-v3-zfp-debrand-phy-pon-tnl-mesh.patch
+index 3a7290aa7b..f38ba8ea82 100644
+--- a/target/linux/zte/patches-7.3/737-net-zx279133-v3-zfp-debrand-phy-pon-tnl-mesh.patch
++++ b/target/linux/zte/patches-7.3/737-net-zx279133-v3-zfp-debrand-phy-pon-tnl-mesh.patch
+@@ -665,7 +665,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	ret = phy_init_hw(phydev);
+  	if (ret)
+  		goto out;
+-@@ -723,42 +938,201 @@
++@@ -723,42 +938,202 @@
+  	return ret;
+  }
+  
+@@ -883,12 +883,13 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +			 "XMAC3 %s link down after sync (0x0800cc=%#x 0x0b0021=%#x bmcr=%#x bmsr=%#x dig1=%#x an_ctrl=%#x an_sts=%#x)\n",
+ +			 phy_modes(iface), pll, val, bmcr, bmsr, dig1,
+ +			 an_ctrl, an_sts);
+++		return -ENOLINK;
+ +	}
+ +	return 0;
+  }
+  
+  static void zx201_disable_pon(void *context)
+-@@ -955,6 +1329,118 @@
++@@ -955,6 +1330,118 @@
+  }
+  static DEVICE_ATTR_ADMIN_RO(miniolt_gpon_counters);
+  
+@@ -1007,7 +1008,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  static int zx201_rj45_phy_status(struct device *dev, unsigned int *speed,
+  				bool *full_duplex)
+  {
+-@@ -963,7 +1449,7 @@
++@@ -963,7 +1450,7 @@
+  	bool link;
+  	int ret;
+  
+@@ -1016,7 +1017,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	if (!np)
+  		return -ENODEV;
+  	phydev = of_phy_find_device(np);
+-@@ -971,44 +1457,104 @@
++@@ -971,44 +1458,104 @@
+  	if (!phydev)
+  		return -ENODEV;
+  
+@@ -1152,7 +1153,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	ssize_t len;
+  	int ret;
+  
+-@@ -1017,13 +1563,20 @@
++@@ -1017,13 +1564,20 @@
+  		ret = regmap_read(map, ZX201_UNI_RX_STATUS, &cpu_rx);
+  	if (!ret)
+  		ret = regmap_read(map, ZX201_RJ45_PLL_STATUS, &rj45_pll);
+@@ -1179,34 +1180,51 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	if (ret)
+  		return ret;
+  	len += sysfs_emit_at(buf, len,
+-@@ -1084,6 +1637,16 @@
++@@ -1084,6 +1638,19 @@
+  
+  struct zx201_bus {
+  	struct spi_device *spi;
+ +	struct regmap *regmap;
+ +	struct device_node *rj45_phy_np;
+ +	struct notifier_block netdev_nb;
+-+	struct work_struct rj45_sync_work;
+++	struct delayed_work rj45_sync_work;
+ +	struct mutex rj45_lock;
+ +	phy_interface_t rj45_cur_iface;
+ +	int rj45_cur_speed;
+ +	int rj45_cur_duplex;
+ +	bool rj45_cur_sgmii_an;
+ +	atomic_t rj45_link_dropped;
+++	/* Only for the work: polls in a row with XMAC3 down, failed repairs */
+++	unsigned int rj45_bad;
+++	unsigned int rj45_fails;
+  	u32 frame_gap_us;
+  	bool split_write;
+  };
+-@@ -1360,28 +1923,182 @@
++@@ -1360,28 +1927,216 @@
+  	return devm_gpiochip_add_data(dev, &zg->gc, zg);
+  }
+  
+++/*
+++ * While copper is up, look at XMAC3 every two seconds. A failed repair is
+++ * tried again after 2, 4, 8 ... 60 seconds.
+++ */
+++#define ZX201_RJ45_POLL_S	2
+++#define ZX201_RJ45_BACKOFF_S	60
+++#define ZX201_RJ45_BAD_POLLS	2
+++
+++static void zx201_rj45_poll_again(struct zx201_bus *bus, unsigned int delay_s)
+++{
+++	schedule_delayed_work(&bus->rj45_sync_work, delay_s * HZ);
+++}
+++
+ +static void zx201_rj45_sync_work_fn(struct work_struct *work)
+ +{
+-+	struct zx201_bus *bus = container_of(work, struct zx201_bus,
+-+					     rj45_sync_work);
+++	struct zx201_bus *bus = container_of(to_delayed_work(work),
+++					     struct zx201_bus, rj45_sync_work);
+ +	struct phy_device *phydev;
+ +	phy_interface_t iface, target_iface;
+ +	int speed, duplex, target_speed, target_duplex, ret;
+++	unsigned int delay_s = ZX201_RJ45_POLL_S;
+ +	bool link, sgmii_an, changed, dropped;
+ +
+ +	if (!bus->rj45_phy_np)
+@@ -1227,7 +1245,10 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +	put_device(&phydev->mdio.dev);
+ +
+ +	if (!link) {
+++		/* The next link-up of the PHY starts the work again. */
+ +		atomic_set(&bus->rj45_link_dropped, 1);
+++		bus->rj45_bad = 0;
+++		bus->rj45_fails = 0;
+ +		return;
+ +	}
+ +
+@@ -1262,9 +1283,18 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +
+ +	if (!changed) {
+ +		unsigned int status = 0;
+++		bool linked;
+ +
+-+		if (!dropped) {
+++		ret = regmap_read(bus->regmap, ZX201_INNERPORT_STATUS, &status);
+++		linked = !ret && (status & ZX201_INNERPORT_XMAC3_LINK);
+++		if (linked) {
+++			bus->rj45_bad = 0;
+++			bus->rj45_fails = 0;
+++		}
+++		if (!dropped &&
+++		    (ret || linked || ++bus->rj45_bad < ZX201_RJ45_BAD_POLLS)) {
+ +			mutex_unlock(&bus->rj45_lock);
+++			zx201_rj45_poll_again(bus, ZX201_RJ45_POLL_S);
+ +			return;
+ +		}
+ +		/*
+@@ -1273,10 +1303,9 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +		 * Same-mode SGMII reconnects (e.g. ZX279051 1G replug/ifup)
+ +		 * always re-arm XMAC3 to cleanly restart SGMII CL37 AN.
+ +		 */
+-+		if (target_iface == PHY_INTERFACE_MODE_2500BASEX &&
+-+		    !regmap_read(bus->regmap, ZX201_INNERPORT_STATUS, &status) &&
+-+		    (status & ZX201_INNERPORT_XMAC3_LINK)) {
+++		if (target_iface == PHY_INTERFACE_MODE_2500BASEX && linked) {
+ +			mutex_unlock(&bus->rj45_lock);
+++			zx201_rj45_poll_again(bus, ZX201_RJ45_POLL_S);
+ +			return;
+ +		}
+ +	}
+@@ -1284,7 +1313,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +	ret = zx201_configure_rj45_port(&bus->spi->dev, bus->regmap,
+ +					target_iface, target_speed,
+ +					target_duplex, sgmii_an, true);
+-+	if (ret) {
+++	if (ret && ret != -ENOLINK) {
+ +		atomic_set(&bus->rj45_link_dropped, 1);
+ +		dev_warn(&bus->spi->dev,
+ +			 "failed to reconfigure XMAC3 for %s %dM/%s: %d\n",
+@@ -1295,6 +1324,14 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +		bus->rj45_cur_speed = target_speed;
+ +		bus->rj45_cur_duplex = target_duplex;
+ +		bus->rj45_cur_sgmii_an = sgmii_an;
+++	}
+++	if (ret) {
+++		delay_s = min(ZX201_RJ45_POLL_S << min(bus->rj45_fails, 5U),
+++			      ZX201_RJ45_BACKOFF_S);
+++		bus->rj45_fails++;
+++	} else {
+++		bus->rj45_bad = 0;
+++		bus->rj45_fails = 0;
+ +		dev_info(&bus->spi->dev,
+ +			 "XMAC3 %s to %s (%dMbps/%s, sgmii_an=%u)\n",
+ +			 changed ? "switched" : "re-armed",
+@@ -1303,6 +1340,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +			 sgmii_an);
+ +	}
+ +	mutex_unlock(&bus->rj45_lock);
+++	zx201_rj45_poll_again(bus, delay_s);
+ +}
+ +
+ +static int zx201_netdev_event(struct notifier_block *nb, unsigned long event,
+@@ -1328,7 +1366,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +		return NOTIFY_DONE;
+ +	}
+ +
+-+	schedule_work(&bus->rj45_sync_work);
+++	mod_delayed_work(system_percpu_wq, &bus->rj45_sync_work, 0);
+ +	return NOTIFY_DONE;
+ +}
+ +
+@@ -1338,7 +1376,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+ +
+ +	if (bus->netdev_nb.notifier_call)
+ +		unregister_netdevice_notifier(&bus->netdev_nb);
+-+	cancel_work_sync(&bus->rj45_sync_work);
+++	cancel_delayed_work_sync(&bus->rj45_sync_work);
+ +	of_node_put(bus->rj45_phy_np);
+ +	bus->rj45_phy_np = NULL;
+ +}
+@@ -1360,7 +1398,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  		return -ENOMEM;
+  	bus->spi = spi;
+ +	mutex_init(&bus->rj45_lock);
+-+	INIT_WORK(&bus->rj45_sync_work, zx201_rj45_sync_work_fn);
+++	INIT_DELAYED_WORK(&bus->rj45_sync_work, zx201_rj45_sync_work_fn);
+  	bus->split_write = of_property_read_bool(spi->dev.of_node, "zte,split-write");
+  	of_property_read_u32(spi->dev.of_node, "zte,frame-gap-us", &bus->frame_gap_us);
+  	if (bus->frame_gap_us > 1000)
+@@ -1380,7 +1418,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  
+  	ret = of_property_read_u32(spi->dev.of_node, "reset-assert-us", &assert_us);
+  	if (ret && ret != -EINVAL)
+-@@ -1422,9 +2139,12 @@
++@@ -1422,9 +2177,12 @@
+  		dev_info(&spi->dev, "ZX279201 management interface, chip ID %08x\n", id);
+  	}
+  
+@@ -1396,7 +1434,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
+  	ret = devm_add_action_or_reset(&spi->dev, zx201_disable_ports, regmap);
+  	if (ret)
+  		return ret;
+-@@ -1432,15 +2152,40 @@
++@@ -1432,15 +2190,40 @@
+  	ret = zx201_configure_cpu_port(regmap);
+  	if (ret)
+  		return dev_err_probe(&spi->dev, ret, "XMAC0 innerport 10GBASE-R setup failed\n");
+-- 
+2.53.0.windows.2
+

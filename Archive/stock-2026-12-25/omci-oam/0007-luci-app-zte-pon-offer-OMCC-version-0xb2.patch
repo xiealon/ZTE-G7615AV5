@@ -1,0 +1,27 @@
+From fd1087337ebdce5cb8fa37a15a308876f03ef3d4 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 06:06:59 +0800
+Subject: [PATCH 7/8] luci-app-zte-pon: offer OMCC version 0xb2
+
+It is the default of the stock firmware. The automatic value stays.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../htdocs/luci-static/resources/view/zte-pon/config.js          | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
+index f7c5ef401e..14f7f82b9c 100644
+--- a/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
++++ b/package/zte/luci-app-zte-pon/htdocs/luci-static/resources/view/zte-pon/config.js
+@@ -593,6 +593,7 @@ return view.extend({
+ 		o.value('0x86', '0x86 (ITU-T G.984/G.988 Baseline Only)');
+ 		o.value('0xa0', '0xa0 (ITU-T G.988 Base / GPON)');
+ 		o.value('0xb0', '0xb0 (G.988 Extended)');
++		o.value('0xb2', '0xb2 (G.988, ZTE stock default)');
+ 		o.value('0xb4', '0xb4 (G.988 XG-PON / XGS-PON)');
+ 		o.value('0xc0', '0xc0 (G.988 Extended v2)');
+ 		o.validate = validOmcc;
+-- 
+2.53.0.windows.2
+

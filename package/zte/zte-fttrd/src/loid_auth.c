@@ -139,12 +139,14 @@ const char *fttr_loid_parse_cfg(struct fttr_cfg *cfg, const struct fttr_loid_opt
 		} else {
 			memcpy(cfg->loid, l, strlen(l));
 		}
-		if (!printable(p, FTTR_LOID_PW_LEN)) {
-			if (!err)
-				err = "loid_password is longer than 12 characters or not printable ASCII";
-		} else {
-			memcpy(cfg->loid_pw, p, strlen(p));
-			cfg->loid_pw_set = p[0] != '\0';
+		if (cfg->loid_mode == FTTR_LOID_PW) {
+			if (!printable(p, FTTR_LOID_PW_LEN)) {
+				if (!err)
+					err = "loid_password is longer than 12 characters or not printable ASCII";
+			} else {
+				memcpy(cfg->loid_pw, p, strlen(p));
+				cfg->loid_pw_set = p[0] != '\0';
+			}
 		}
 	}
 

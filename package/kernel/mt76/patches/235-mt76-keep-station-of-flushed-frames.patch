@@ -24,7 +24,7 @@ move a station to another index. In a reset the frames that are still in the
 hardware complete in the token put under dev->mutex, so no station can be
 removed or added between the flush and the completion.
 
-Found by reading the code. Not run on a device.
+Found by reading the code.
 
 Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---

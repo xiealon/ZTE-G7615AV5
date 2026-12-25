@@ -582,6 +582,7 @@ bool zmesh_fttr_check_l1(const struct zmesh_fttr_adopt_ctx *fc,
  * guard then errs towards not adopting.
  */
 #define FTTR_NET_MAX_MGMT 4U
+#define FTTR_NET_MAX_PON_VLAN 8U
 
 struct fttr_net_if {
 	char name[32];
@@ -593,6 +594,7 @@ struct fttr_net_if {
 
 static struct fttr_net_if g_net_cur;
 static char g_net_mgmt_dev[FTTR_NET_MAX_MGMT][32];
+static char g_net_pon_vlan_dev[FTTR_NET_MAX_PON_VLAN][32];
 static char g_net_line[256];
 
 static bool uci_false(const char *v)
@@ -658,6 +660,19 @@ static bool net_if_reserved(const char *name)
 	       name_has_mgmt(name);
 }
 
+static bool is_pon_vlan_dev(const char *dev)
+{
+	size_t j;
+
+	if (!dev[0])
+		return false;
+	for (j = 0U; j < FTTR_NET_MAX_PON_VLAN; ++j) {
+		if (strcmp(g_net_pon_vlan_dev[j], dev) == 0)
+			return true;
+	}
+	return false;
+}
+
 /* One finished interface section: a routed ISP WAN that is up? */
 static bool net_if_active_wan(const struct fttr_net_if *it, const char *dir_path)
 {
@@ -665,10 +680,10 @@ static bool net_if_active_wan(const struct fttr_net_if *it, const char *dir_path
 	size_t j;
 
 	if (it->off || it->mgmt || net_if_reserved(it->name) ||
-	    !is_pon_l3_dev(it->dev))
+	    (!is_pon_l3_dev(it->dev) && !is_pon_vlan_dev(it->dev)))
 		return false;
-	if (strcmp(it->proto, "dhcp") != 0 && strcmp(it->proto, "static") != 0 &&
-	    strcmp(it->proto, "pppoe") != 0)
+	if (strcmp(it->proto, "dhcp") != 0 && strcmp(it->proto, "dhcpv6") != 0 &&
+	    strcmp(it->proto, "static") != 0 && strcmp(it->proto, "pppoe") != 0)
 		return false;
 	for (j = 0U; j < FTTR_NET_MAX_MGMT; ++j) {
 		if (strcmp(g_net_mgmt_dev[j], it->dev) == 0)
@@ -694,15 +709,17 @@ static bool net_if_active_wan(const struct fttr_net_if *it, const char *dir_path
 static bool scan_net_config(const struct zmesh_fttr_adopt_ctx *fc, const char *dir_path,
 			    bool find_wan)
 {
-	char path[256], dname[32];
+	char path[256], dname[32], dtype[16], difname[32];
 	FILE *fp;
-	size_t n_mg = 0U;
+	size_t n_mg = 0U, n_pv = 0U;
 	struct fttr_net_if *cur = NULL;
 	bool in_dev = false, dev_mgmt = false, found = false;
 
-	if (!find_wan)
+	if (!find_wan) {
 		memset(g_net_mgmt_dev, 0, sizeof(g_net_mgmt_dev));
-	dname[0] = '\0';
+		memset(g_net_pon_vlan_dev, 0, sizeof(g_net_pon_vlan_dev));
+	}
+	dname[0] = dtype[0] = difname[0] = '\0';
 	mk_path(fc, path, sizeof(path), "/etc/config/network");
 	fp = fopen(path, "r");
 	if (!fp)
@@ -727,17 +744,23 @@ static bool scan_net_config(const struct zmesh_fttr_adopt_ctx *fc, const char *d
 					break;
 				}
 			} else {
-				/* End of a section: remember a management device */
+				/* End of a section: remember management / PON-backed 802.1q devices */
 				if (in_dev && dev_mgmt && dname[0] && n_mg < FTTR_NET_MAX_MGMT)
 					(void)snprintf(g_net_mgmt_dev[n_mg++], sizeof(g_net_mgmt_dev[0]),
 						       "%.31s", dname);
+				if (in_dev && !dev_mgmt && dname[0] &&
+				    (strcmp(dtype, "8021q") == 0 || strcmp(dtype, "8021ad") == 0) &&
+				    (strcmp(difname, "pon") == 0 || is_pon_l3_dev(difname)) &&
+				    n_pv < FTTR_NET_MAX_PON_VLAN)
+					(void)snprintf(g_net_pon_vlan_dev[n_pv++],
+						       sizeof(g_net_pon_vlan_dev[0]), "%.31s", dname);
 				if (cur && cur->mgmt && cur->dev[0] && n_mg < FTTR_NET_MAX_MGMT)
 					(void)snprintf(g_net_mgmt_dev[n_mg++], sizeof(g_net_mgmt_dev[0]),
 						       "%.31s", cur->dev);
 			}
 			cur = NULL;
 			in_dev = dev_mgmt = false;
-			dname[0] = '\0';
+			dname[0] = dtype[0] = difname[0] = '\0';
 			if (eof)
 				break;
 			if (strcmp(t2, "interface") == 0) {
@@ -754,6 +777,10 @@ static bool scan_net_config(const struct zmesh_fttr_adopt_ctx *fc, const char *d
 		if (in_dev) {
 			if (strcmp(t2, "name") == 0)
 				(void)snprintf(dname, sizeof(dname), "%.31s", rest);
+			else if (strcmp(t2, "type") == 0)
+				(void)snprintf(dtype, sizeof(dtype), "%.15s", rest);
+			else if (strcmp(t2, "ifname") == 0)
+				(void)snprintf(difname, sizeof(difname), "%.31s", rest);
 			else if ((strcmp(t2, "zte_pon_mgmt") == 0 ||
 				  strcmp(t2, "zte_fttr_mgmt") == 0) && uci_true(rest))
 				dev_mgmt = true;
@@ -1018,6 +1045,15 @@ static int run_sh_cmd(const char *cmd)
  * go of those the user has changed.
  */
 #define ZMESH_WIFI_HOLD "/usr/libexec/zmesh/adopt-wifi-hold"
+
+/* A LAN change (ours or wired-lan's) still waits for its confirmation */
+static bool net_change_pending(const struct zmesh_fttr_adopt_ctx *fc)
+{
+	char pend[160];
+
+	mk_path(fc, pend, sizeof(pend), "/etc/zte-mesh-net-pending");
+	return access(pend, F_OK) == 0;
+}
 
 static __attribute__((noinline)) void backup_net_configs(const struct zmesh_fttr_adopt_ctx *fc)
 {
@@ -1286,7 +1322,7 @@ bool zmesh_fttr_unbind_script(const struct zmesh_fttr_adopt_ctx *fc,
 	 */
 	n = snprintf(buf, cap,
 		"BR='%s'; PON='%s';"
-		"rm -f /etc/zte-mesh-net-pending;"
+		"rm -f /etc/zte-mesh-net-pending /etc/zmesh/backhaul;"
 		"[ -x " ZMESH_WIFI_HOLD " ] && " ZMESH_WIFI_HOLD " release;"
 		"HAD_BAK=0; PON_FS=;"
 		/* Live Wi-Fi security, kept for wifi-default-names below */
@@ -1309,9 +1345,12 @@ bool zmesh_fttr_unbind_script(const struct zmesh_fttr_adopt_ctx *fc,
 		"  fi; "
 		"done;"
 		"WAS_SLAVE=$(uci -q get network.lan.fttr_slave);"
+		/* Set by wired-lan: '1' LAN made a DHCP client, 'dhcp' only the server off */
+		"WIRED=$(uci -q get network.lan.mesh_wired);"
+		"uci -q delete network.lan.mesh_wired;"
 		"uci -q delete network.lan.fttr_slave 2>/dev/null || true;"
 		"if [ \"$(uci -q get network.lan.proto)\" = \"dhcp\" ] && "
-		"   { [ \"$HAD_BAK\" = \"0\" ] || [ \"$WAS_SLAVE\" = \"1\" ]; }; then "
+		"   { [ \"$HAD_BAK\" = \"0\" ] || [ \"$WAS_SLAVE\" = \"1\" ] || [ \"$WIRED\" = \"1\" ]; }; then "
 		"  uci set network.lan.proto='static'; "
 		"  uci set network.lan.ipaddr='192.168.1.1'; "
 		"  uci set network.lan.netmask='255.255.255.0'; "
@@ -1319,6 +1358,9 @@ bool zmesh_fttr_unbind_script(const struct zmesh_fttr_adopt_ctx *fc,
 		"  uci -q delete network.lan.reqopts; "
 		"  uci -q get network.wan >/dev/null && uci -q delete network.wan.auto; "
 		"  uci -q get network.wan6 >/dev/null && uci -q delete network.wan6.auto; "
+		"  WIRED=dhcp; "
+		"fi;"
+		"if [ \"$WIRED\" = \"dhcp\" ]; then "
 		"  uci set dhcp.lan.ignore='0'; "
 		"  uci set dhcp.lan.dhcpv4='server'; "
 		"  uci set dhcp.lan.dhcpv6='server'; "
@@ -1704,7 +1746,7 @@ void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,
 	}
 
 	fc->state = ZMESH_FTTR_ST_PROBING_L3;
-	if (fc->probe_rx_ctrl_cnt > 0U) {
+	if (fc->probe_rx_ctrl_cnt > 0U && !net_change_pending(fc)) {
 		/* Controller confirmed on `pon`! Execute atomic adoption */
 		char mac_s[18];
 		zmesh_format_mac(fc->ctrl_mac, mac_s);
@@ -1734,4 +1776,116 @@ void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,
 			       fc->pon_ifname, (unsigned)fc->probe_tx_cnt,
 			       (unsigned)fc->probe_rx_ctrl_cnt);
 	}
+}
+
+/* One option of config interface 'lan' in /etc/config/network */
+static __attribute__((noinline)) bool read_lan_option(const struct zmesh_fttr_adopt_ctx *fc,
+						      const char *name, char *out, size_t cap)
+{
+	char path[256];
+	FILE *fp;
+	bool in_lan = false, found = false;
+
+	out[0] = '\0';
+	mk_path(fc, path, sizeof(path), "/etc/config/network");
+	fp = fopen(path, "r");
+	if (!fp)
+		return false;
+	while (!found && fgets(g_net_line, sizeof(g_net_line), fp)) {
+		char t1[16], t2[32], rest[64];
+
+		t1[0] = t2[0] = rest[0] = '\0';
+		if (sscanf(g_net_line, " %15s %31s %63[^\n]", t1, t2, rest) < 2)
+			continue;
+		uci_unquote(t2);
+		uci_unquote(rest);
+		if (strcmp(t1, "config") == 0)
+			in_lan = strcmp(t2, "interface") == 0 && strcmp(rest, "lan") == 0;
+		else if (in_lan && strcmp(t1, "option") == 0 && strcmp(t2, name) == 0) {
+			(void)snprintf(out, cap, "%.*s", (int)(cap - 1U), rest);
+			found = true;
+		}
+	}
+	fclose(fp);
+	return found;
+}
+
+/* Start a shell command that may take a minute and outlives this process */
+static void spawn_sh_cmd(const char *cmd)
+{
+	pid_t pid = fork();
+	int st = 0;
+
+	if (pid < 0)
+		return;
+	if (pid == 0) {
+		int fd;
+
+		(void)setsid();
+		if (fork() != 0)
+			_exit(0);
+		for (fd = 3; fd < 64; ++fd)
+			(void)close(fd);
+		_exit(run_sh_cmd(cmd) == 0 ? 0 : 1);
+	}
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+		;
+}
+
+#define ZMESH_WIRED_LAN         "/usr/libexec/zmesh/wired-lan"
+#define WIRED_LAN_POLL_MS       3000ULL
+#define WIRED_LAN_CHECK_MS      60000ULL
+#define WIRED_LAN_BACKOFF_MIN_S 120U
+#define WIRED_LAN_BACKOFF_MAX_S 1800U
+
+zmesh_wired_lan_act_t zmesh_wired_lan_tick(struct zmesh_fttr_adopt_ctx *fc,
+					   const struct zmesh_agent_ctx *ag,
+					   uint64_t now_ms)
+{
+	char proto[16], mark[8], role[24], cmd[96];
+	zmesh_wired_lan_act_t act;
+	bool live;
+
+	if (!fc || !ag)
+		return ZMESH_WIRED_LAN_NONE;
+	live = ag->controller_pinned && !ag->controller_pin_stale;
+	/* The controller coming back is worth a look at once (rescue address) */
+	if (now_ms < fc->wired_next_ms && live == fc->wired_live)
+		return ZMESH_WIRED_LAN_NONE;
+	if (now_ms >= fc->wired_next_ms)
+		fc->wired_next_ms = now_ms + WIRED_LAN_POLL_MS;
+	fc->wired_live = live;
+
+	if (fc->state == ZMESH_FTTR_ST_ADOPTING_2PC || zmesh_fttr_is_pon_bridged(fc) ||
+	    !is_safe_ifname(fc->bridge) || !read_lan_option(fc, "proto", proto, sizeof(proto)))
+		return ZMESH_WIRED_LAN_NONE;
+	(void)read_lan_option(fc, "mesh_wired", mark, sizeof(mark));
+
+	if (strcmp(mark, "1") == 0 && strcmp(proto, "dhcp") == 0) {
+		act = ZMESH_WIRED_LAN_CHECK;
+		fc->wired_backoff_s = 0U;
+		fc->wired_next_ms = now_ms + WIRED_LAN_CHECK_MS;
+	} else {
+		if (mark[0] || strcmp(proto, "static") != 0 ||
+		    /* configured: the controller let this unit in and sent its Wi-Fi */
+		    !live || !ag->configured || ag->controller_new ||
+		    now_ms < fc->wired_retry_ms || net_change_pending(fc) ||
+		    !read_uci_option(fc, "/etc/config/zmesh", "role", role, sizeof(role)) ||
+		    strcmp(role, "agent") != 0 || zmesh_fttr_should_yield(fc, NULL, 0U))
+			return ZMESH_WIRED_LAN_NONE;
+		act = ZMESH_WIRED_LAN_ADOPT;
+		/* It may have refused or gone back: try again, less and less often */
+		fc->wired_backoff_s = fc->wired_backoff_s ? fc->wired_backoff_s * 2U :
+				      WIRED_LAN_BACKOFF_MIN_S;
+		if (fc->wired_backoff_s > WIRED_LAN_BACKOFF_MAX_S)
+			fc->wired_backoff_s = WIRED_LAN_BACKOFF_MAX_S;
+		fc->wired_retry_ms = now_ms + (uint64_t)fc->wired_backoff_s * 1000ULL;
+	}
+	if (fc->dry_run || fc->root_prefix[0] != '\0')
+		return act;
+	(void)snprintf(cmd, sizeof(cmd), ZMESH_WIRED_LAN " '%.15s' %s", fc->bridge,
+		       act == ZMESH_WIRED_LAN_ADOPT ? "adopt" :
+		       live ? "check live" : "check lost");
+	spawn_sh_cmd(cmd);
+	return act;
 }

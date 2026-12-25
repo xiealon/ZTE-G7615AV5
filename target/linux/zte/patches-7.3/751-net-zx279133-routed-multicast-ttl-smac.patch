@@ -2,7 +2,7 @@ From: ZWRT Engineering <dev@zwrt.local>
 Subject: [PATCH] net: ethernet: zte: offload routed IPv4 multicast with SMAC/TTL rewrite
 
 Routed IPv4 multicast (ipmr, e.g. zte-iptv-omcproxy) through the native
-multicast pipeline of patches 740/750, with what the unicast fast path
+multicast pipeline of patch 740, with what the unicast fast path
 does to a routed frame done to every copy.
 
 EXPERIMENTAL, default OFF: stock firmware has no routed-multicast offload
@@ -59,8 +59,6 @@ downstream bridges (snooping_guard), which this needs.
 
 Signed-off-by: ZWRT Engineering <dev@zwrt.local>
 ---
-diff --git a/drivers/net/ethernet/zte/zx279133-mcast.c b/drivers/net/ethernet/zte/zx279133-mcast.c
-index f61b0d5..748022c 100644
 --- a/drivers/net/ethernet/zte/zx279133-mcast.c
 +++ b/drivers/net/ethernet/zte/zx279133-mcast.c
 @@ -40,6 +40,12 @@
@@ -160,7 +158,7 @@ index f61b0d5..748022c 100644
  	memcpy(g->soft, d->soft, d->soft_count * sizeof(g->soft[0]));
  }
  
-@@ -1448,6 +1496,443 @@ static void zx279133_mcast_collect_bridge_rtnl(struct zx279133_mcast_manager *mc
+@@ -1475,6 +1523,443 @@ static void zx279133_mcast_collect_bridge_rtnl(struct zx279133_mcast_manager *mc
  	}
  }
  
@@ -395,7 +393,7 @@ index f61b0d5..748022c 100644
 +	ip_eth_mc_map(grp, mc_mac);
 +	if (zx279133_mcast_dev_has_mc(br, mc_mac))
 +		return -EOPNOTSUPP;	/* a local socket on the bridge */
-+	cnt = br_mdb_snapshot(br, snap, ZX279133_MCAST_MAX_GROUPS);
++	cnt = br_mdb_snapshot(br, snap, ZX279133_MCAST_MDB_ENTRIES);
 +	if (cnt < 0)
 +		return cnt;
 +	for (idx = 0; idx < cnt; idx++) {
@@ -604,7 +602,7 @@ index f61b0d5..748022c 100644
  static void zx279133_mcast_sync_work(struct work_struct *work)
  {
  	struct zx279133_mcast_manager *mcast =
-@@ -1458,9 +1943,14 @@ static void zx279133_mcast_sync_work(struct work_struct *work)
+@@ -1485,9 +1970,14 @@ static void zx279133_mcast_sync_work(struct work_struct *work)
  	unsigned int desired_cnt = 0;
  	unsigned int i, j;
  	bool enabled;
@@ -619,7 +617,7 @@ index f61b0d5..748022c 100644
  
  	enabled = READ_ONCE(mcast_offload);
  
-@@ -1490,6 +1980,12 @@ static void zx279133_mcast_sync_work(struct work_struct *work)
+@@ -1517,6 +2007,12 @@ static void zx279133_mcast_sync_work(struct work_struct *work)
  								   snap, desired,
  								   &desired_cnt);
  			}
@@ -632,7 +630,7 @@ index f61b0d5..748022c 100644
  		}
  		rtnl_unlock();
  	}
-@@ -1505,6 +2001,31 @@ static void zx279133_mcast_sync_work(struct work_struct *work)
+@@ -1532,6 +2028,31 @@ static void zx279133_mcast_sync_work(struct work_struct *work)
  	if (READ_ONCE(mcast->stopping) || !READ_ONCE(mcast_offload))
  		desired_cnt = 0;
  
@@ -664,7 +662,7 @@ index f61b0d5..748022c 100644
  	/* Take groups that are about to change off the CPU-copy RX table */
  	if (rcu_access_pointer(zx279133_mcast_rx_tbl))
  		zx279133_mcast_rx_publish(mcast, desired, desired_cnt, true);
-@@ -1559,6 +2080,21 @@ static void zx279133_mcast_sync_work(struct work_struct *work)
+@@ -1586,6 +2107,21 @@ static void zx279133_mcast_sync_work(struct work_struct *work)
  	/* Hardware is final now: hand the CPU copies to the soft members */
  	zx279133_mcast_rx_publish(mcast, NULL, 0, false);
  
@@ -686,7 +684,7 @@ index f61b0d5..748022c 100644
  	/*
  	 * While groups are offloaded in hardware, periodically re-audit dev->mc
  	 * on ingress interfaces so a local zte-iptv-msd/udpxy socket joining
-@@ -1612,6 +2148,11 @@ int zx279133_mcast_reap_locked(struct zx279133_mcast_manager *mcast, bool ready)
+@@ -1639,6 +2175,11 @@ int zx279133_mcast_reap_locked(struct zx279133_mcast_manager *mcast, bool ready)
  	eth = zx279133_nppt_eth(mcast->np);
  	for (i = 0; i < ZX279133_MCAST_MAX_GROUPS; i++)
  		zx279133_mcast_remove_group_locked(mcast, eth, i, true);
@@ -698,7 +696,7 @@ index f61b0d5..748022c 100644
  	mutex_unlock(&mcast->lock);
  	return 0;
  }
-@@ -1700,6 +2241,10 @@ zx279133_mcast_create(struct zte_nppt *np, struct device *dev)
+@@ -1727,6 +2268,10 @@ zx279133_mcast_create(struct zte_nppt *np, struct device *dev)
  	INIT_DELAYED_WORK(&mcast->sync_work, zx279133_mcast_sync_work);
  	mcast->switchdev_nb.notifier_call = zx279133_mcast_switchdev_event;
  	mcast->netdev_nb.notifier_call = zx279133_mcast_netdev_event;
@@ -709,7 +707,7 @@ index f61b0d5..748022c 100644
  	return mcast;
  }
  
-@@ -1740,6 +2285,13 @@ void zx279133_mcast_quiesce(struct zx279133_mcast_manager *mcast)
+@@ -1767,6 +2312,13 @@ void zx279133_mcast_quiesce(struct zx279133_mcast_manager *mcast)
  		mcast->registered = false;
  	}
  	cancel_delayed_work_sync(&mcast->sync_work);
@@ -723,7 +721,7 @@ index f61b0d5..748022c 100644
  	if (!zte_nppt_begin(mcast->np)) {
  		zx279133_mcast_reap_locked(mcast, true);
  		zte_nppt_end(mcast->np);
-@@ -1753,6 +2305,9 @@ void zx279133_mcast_destroy(struct zx279133_mcast_manager *mcast)
+@@ -1780,6 +2332,9 @@ void zx279133_mcast_destroy(struct zx279133_mcast_manager *mcast)
  	if (!mcast)
  		return;
  	zx279133_mcast_rx_clear();
@@ -733,7 +731,7 @@ index f61b0d5..748022c 100644
  	mutex_destroy(&mcast->lock);
  	kfree(mcast);
  }
-@@ -1784,6 +2339,18 @@ void zx279133_mcast_show(struct zx279133_mcast_manager *mcast, struct seq_file *
+@@ -1811,6 +2366,18 @@ void zx279133_mcast_show(struct zx279133_mcast_manager *mcast, struct seq_file *
  		   atomic64_read(&zx279133_mcast_rx_hits),
  		   atomic64_read(&zx279133_mcast_rx_tx),
  		   atomic64_read(&zx279133_mcast_rx_other_dev));
@@ -752,7 +750,7 @@ index f61b0d5..748022c 100644
  
  	for (i = 0; i < ZX279133_MCAST_MAX_GROUPS; i++) {
  		const struct zx279133_mcast_hw_group *g = &mcast->groups[i];
-@@ -1805,11 +2372,12 @@ void zx279133_mcast_show(struct zx279133_mcast_manager *mcast, struct seq_file *
+@@ -1832,11 +2399,12 @@ void zx279133_mcast_show(struct zx279133_mcast_manager *mcast, struct seq_file *
  				seq_printf(s, "  [%02u] ipv6 (*,%pI6c)",
  					   i, &g->key.dst.ip6);
  		}
@@ -767,11 +765,9 @@ index f61b0d5..748022c 100644
  
  			if (ZX279133_MCAST_PORT(m) >= ZX279133_WIFI_VPORT_BASE)
  				/* Wi-Fi station: <vport>w<wcid> */
-diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
-index 0843faa..061cde3 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -5473,6 +5473,8 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
+@@ -5500,6 +5500,8 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
  	      (ZFP_FTTR_MCGEM_WORDS % 4U) == 0U &&
  	      ZFP_FTTR_MCGEM_PC >= ZFP_MCAST_BLOCK_PC &&
  	      ZFP_FTTR_MCGEM_PC + ZFP_FTTR_MCGEM_WORDS <= ZFP_MCAST_BLOCK_END &&
@@ -780,7 +776,7 @@ index 0843faa..061cde3 100644
  	      ZFP_MCAST_BLOCK_END <= ZFP_ZONE_E2A_END);
  static_assert(ZFP_ZONE_E2A_END == ZFP_ZONE_E2B_START &&
  	      ZFP_TUN_PC == ZFP_ZONE_E2B_START &&
-@@ -9596,6 +9598,226 @@ int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth)
+@@ -10006,6 +10008,226 @@ int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem)
  	return ret;
  }
  
@@ -1007,7 +1003,7 @@ index 0843faa..061cde3 100644
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth)
  {
  	int ret = 0;
-@@ -11771,6 +11993,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -12411,6 +12633,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		eth->fttr_mcgem_active = 0;
  		zx279133_pps_agclk_put(eth, gate);
  	}
@@ -1028,22 +1024,20 @@ index 0843faa..061cde3 100644
  	zx279133_ppu_ddr4_chain_restore(eth);
  	eth->ppu_prolog_active = false;
  	eth->ppu_usb_d22_loaded = false;
-diff --git a/drivers/net/ethernet/zte/zx279133.h b/drivers/net/ethernet/zte/zx279133.h
-index 35e6bf7..4c8b3e6 100644
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
 @@ -53,7 +53,9 @@
-  * lane): zfp-sqm-pipe 11328..11371, reserve 11372..11383, multicast
-  * 11672..11703
-  * (zfp-fttr-mcgem @ 11672..11679, JMP from the zfp-fttr MISS store at PC
-- * 11325 while fttr_mc_gem is on; 11680..11703 reserved for multicast),
-+ * 11325 while fttr_mc_gem is on; zfp-mcast-route @ 11680..11703, reserved
-+ * even while unarmed: loaded only with mcast_route_hw=1 and a routed group,
-+ * JMP from OEM PC 1662/1837 and OEM PC 1714 with clr=1 while hooked),
-  * fttr-olt-hw 11384..11447, tunnel-hw 11448..11575, wired-wan-hw
-  * 11576..11607, av5-wifi-mesh 11608..11671, reserve 11704..11799.
   */
-@@ -174,6 +176,9 @@
+ /*
+  * Multicast block of Zone E2A: 11672..11703. zfp-fttr-mcgem uses 11672..11679
+- * (JMP from the zfp-fttr MISS store at PC 11325 while fttr_mc_gem is on).
++ * (JMP from the zfp-fttr MISS store at PC 11325 while fttr_mc_gem is on),
++ * zfp-mcast-route 11680..11703 (loaded only with mcast_route_hw=1 and a routed
++ * group, JMP from OEM PC 1662/1837 and OEM PC 1714 with clr=1 while hooked).
+  */
+ #define ZFP_ZONE_G_START			5272U
+ #define ZFP_CBR_TARGET_LIMIT			8192U
+@@ -172,6 +174,9 @@
  #define ZFP_MCAST_BLOCK_END			11704U
  #define ZFP_FTTR_MCGEM_PC			ZFP_MCAST_BLOCK_PC
  #define ZFP_FTTR_MCGEM_WORDS			8U
@@ -1051,12 +1045,12 @@ index 35e6bf7..4c8b3e6 100644
 +#define ZFP_MCAST_ROUTE_PC			(ZFP_FTTR_MCGEM_PC + ZFP_FTTR_MCGEM_WORDS)
 +#define ZFP_MCAST_ROUTE_WORDS			24U
  /*
-  * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw, off by default),
+  * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw),
   * loaded only while it is active; IDLE otherwise:
-@@ -1427,6 +1432,10 @@ struct zx279133_eth {
- 	u16 fttr_mcgem_active;
- 	bool fttr_mcgem_loaded;
- 	bool fttr_mc_gem_init;	/* boot default applied once */
+@@ -1470,6 +1475,10 @@ struct zx279133_eth {
+ 	bool fttr_prio_hw;
+ 	bool fttr_prio_sp;
+ 	bool fttr_hp_prio;
 +	/* zfp-mcast-route (routed multicast SMAC/TTL rewrite) */
 +	bool mroute_loaded;
 +	bool mroute_hooked;
@@ -1064,10 +1058,10 @@ index 35e6bf7..4c8b3e6 100644
  	u32 fttr_tag_map_addr;
  	/* zfp-fttr-gem-tail hook PCs for the RX hash layout of this boot */
  	u16 fttr_gem_tail_exit[2];
-@@ -2272,6 +2281,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
+@@ -2377,6 +2386,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
  struct seq_file;
  void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s);
- int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth);
+ int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem);
 +int zx279133_np_mcast_route_set_locked(struct zx279133_eth *eth, const u8 *mac);
  void zx279133_fttr_flush_onu(struct zx279133_eth *eth, u8 onu_id);
  u32 zx279133_fttr_roam_flush_mac(struct zx279133_eth *eth, const u8 *mac,

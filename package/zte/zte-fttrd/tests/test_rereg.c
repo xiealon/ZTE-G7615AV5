@@ -2,7 +2,9 @@
 /*
  * Host test: a slave whose upstream hardly gets through while another one is
  * in service. Runs zx201_olt.c and omci_olt.c against a small model of the
- * mini-OLT and two slaves, with its own clock:
+ * mini-OLT and two slaves, with its own clock. Also the start of the daemon
+ * (zx201_olt_hw_init) and slaves with 1.244G and 2.488G upstream (gpon_sym),
+ * with the static map and with the hardware DBA:
  *   cc -std=gnu11 -Wall -Wextra -I../src test_rereg.c ../src/loid_auth.c ../src/zx201_dba.c
  */
 #include <arpa/inet.h>
@@ -26,7 +28,11 @@ static int sim_usleep(unsigned int us);
 static int sim_clock(int id, struct timespec *ts);
 static ssize_t sim_send(int fd, const void *buf, size_t n, int flags);
 static ssize_t sim_recv(int fd, void *buf, size_t n, int flags);
+static int sim_open(const char *path, int flags, ...);
 
+#define ZX201_DBA_SAVE "test_rereg.dba-hw.orig"
+#define ZX201_DBA_GUARD "test_rereg.dba-hw.arming"
+#define open sim_open
 #define ioctl sim_ioctl
 #define usleep sim_usleep
 #define clock_gettime sim_clock
@@ -43,15 +49,38 @@ static struct slave {
 	unsigned int bad;	/* registrations from now on that come out bad */
 	bool quiet;		/* bad, but without BIP errors */
 	bool noisy;		/* BIP errors, but every answer gets through */
+	bool cut;		/* its light does not arrive */
+	bool gasp;		/* sends a dying gasp */
+	bool hung;		/* sends bursts, but answers no OMCI */
+	bool uncounted;		/* its bursts are not counted */
+	uint32_t alm;		/* its alarm word while it is lit */
+	bool sym;		/* 2.488G upstream: answers symmetric windows only */
 	uint16_t mute_me;	/* never answers requests for this ME */
 	uint8_t sync;		/* MIB data sync it reports */
+	uint8_t gem_res;	/* result of a Get on its GEM port */
+	unsigned int resets;	/* MIB resets */
 	unsigned int regs;
 	int64_t said_us;	/* last PLOAMu */
+	uint32_t det;		/* bursts counted since the last read */
 } sl[2];
 
 static struct fttr_ctx ctx;
 static int64_t now_us;
-static uint32_t regs[0x50000];
+static uint32_t regs[0xc0000];
+static struct zx201_bwm_entry bwm[4][64];	/* map banks 0 and 1, SN memory 3 */
+static struct zx201_bwm_entry win;		/* grant of the last window */
+static unsigned int windows[2];			/* discovery windows, by rate */
+static uint32_t tcont[0x120][FTTR_DBA_WORDS];	/* tcont_cfg_ram */
+static uint32_t urx_tcont[0x1000];
+static uint32_t drift;				/* what the drift_pos words read */
+static bool stalled;				/* the map switch never completes until the engine is off */
+static bool want_sym;				/* gpon_sym of the next hw_start() */
+static uint8_t want_t3;				/* t3_ranged of the next hw_start() */
+static uint16_t ebl[256];			/* Extended_Burst_Length by ONU-ID */
+/* Counter tables: 24 words per slave upstream, 2 downstream; clear on read */
+static bool counters;
+static unsigned int cnt_reads, cnt_stuck;
+static uint32_t cnt_up[FTTR_MAX_ONUS * 24], cnt_down[FTTR_MAX_ONUS * 2];
 static uint32_t frames_us, sop, bip, rnd, laser_restarts;
 static struct zx201_omci_frame rxq[64];
 static unsigned int rxn;
@@ -77,9 +106,10 @@ static int sim_usleep(unsigned int us)
 	for (; frames_us >= 125U; frames_us -= 125U) {
 		regs[ZX201_REG_DTX_SUPERCNT]++;
 		for (int i = 0; i < 2; i++) {
-			if (sl[i].st != 5U)
+			if (sl[i].st != 5U || sl[i].cut)
 				continue;
 			sop++;
+			sl[i].det += !sl[i].uncounted;
 			if (((is_bad(&sl[i]) && !sl[i].quiet) || sl[i].noisy) &&
 			    sop % 3U == 0U)
 				bip++;
@@ -97,6 +127,8 @@ static void ploamd(void)
 		(uint8_t)d1, (uint8_t)(d2 >> 24), (uint8_t)(d2 >> 16), (uint8_t)(d2 >> 8)
 	};
 
+	if ((d0 >> 16 & 0xffU) == 0x14U)
+		ebl[d0 >> 24] = (uint16_t)d0;
 	for (int i = 0; i < 2; i++) {
 		struct slave *s = &sl[i];
 
@@ -110,6 +142,40 @@ static void ploamd(void)
 	}
 }
 
+/* The last write of an entry of the DBA memories */
+static void dba_mem(uint32_t dat0)
+{
+	const uint32_t mem = regs[ZX201_REG_DBA_BWMCMD] >> 20 & 0xfU;
+	const uint32_t a = regs[ZX201_REG_DBA_BWMCMD] & 0xfffffU;
+	struct zx201_bwm_entry *e;
+
+	if (mem == ZX201_DBA_MEM_TCONT_CFG) {
+		assert(a < 0x120U);
+		for (unsigned int i = 0; i < FTTR_DBA_WORDS; i++)
+			tcont[a][i] = i ? regs[ZX201_REG_DBA_BWMDAT(i)] : dat0;
+		return;
+	}
+	if (mem == ZX201_DBA_MEM_TCONT_DYN)
+		return;
+	assert(a < 64U);
+	e = bwm[mem];
+	e[a].hi = regs[ZX201_REG_DBA_BWMDAT1];
+	e[a].lo = dat0;
+	if (!(e[a].hi & ZX201_BWM_RANG_WIN) || !(e[a].hi & ZX201_BWM_END_OF_MAP))
+		return;
+	/* The end of a discovery or ranging window: one rate in all of it */
+	assert(a == 3U);
+	win = e[2];
+	for (int i = 0; i < 4; i++)
+		assert((e[i].hi & ZX201_BWM_RATEMODE) == (win.hi & ZX201_BWM_RATEMODE));
+	assert(win.lo == (win.hi & ZX201_BWM_RATEMODE ? 0x3779377fU : 0x37793785U));
+	assert(e[3].lo == (win.hi & ZX201_BWM_RATEMODE ? 0x37804bc8U : 0x37864bc8U));
+	if (win.hi & ZX201_BWM_SN_ACCESS) {
+		assert((win.hi >> 12 & 0xfffU) == (win.hi & ZX201_BWM_RATEMODE ? 0xffU : 0xfeU));
+		windows[!!(win.hi & ZX201_BWM_RATEMODE)]++;
+	}
+}
+
 /* A slave in O3 or O4 answers the next look at the PLOAMu FIFO */
 static uint32_t ploamu(void)
 {
@@ -117,8 +183,21 @@ static uint32_t ploamu(void)
 		struct slave *s = &sl[i];
 		const uint8_t *n = s->sn;
 
+		if (s->gasp && s->st == 5U && !(regs[ZX201_REG_URX_RXCFG] & 1U << 8)) {
+			s->gasp = false;
+			regs[ZX201_REG_UPPPFDT0] = (uint32_t)s->id << 24 | 0x030000U;
+			regs[ZX201_REG_UPPPFDT3] = 0x4010U;
+			return 1U;
+		}
+		if (s->cut)
+			continue;
 		if (!s->here || !ctx.laser_on || (s->st != 3U && s->st != 4U) ||
 		    now_us < s->said_us + 100000)
+			continue;
+		if (s->sym != !!(win.hi & ZX201_BWM_RATEMODE))
+			continue;
+		if (s->sym && (s->st == 4U ? (win.hi >> 12 & 0xfffU) != s->id :
+					    !(win.hi & ZX201_BWM_SN_ACCESS)))
 			continue;
 		s->said_us = now_us;
 		regs[ZX201_REG_UPPPFDT0] = (s->st == 4U ? (uint32_t)s->id << 24 : 0xff000000U) |
@@ -127,7 +206,8 @@ static uint32_t ploamu(void)
 					   (uint32_t)n[4] << 8 | n[5];
 		regs[ZX201_REG_UPPPFDT2] = (uint32_t)n[6] << 24 | (uint32_t)n[7] << 16;
 		regs[ZX201_REG_UPPPFDT3] = s->st == 4U ? 0x4110U : 0x4410U;
-		regs[ZX201_REG_UPPPFDT4] = 0x377905c3U;
+		/* 14201 and 1475 bytes; at 2.488G in half bytes */
+		regs[ZX201_REG_UPPPFDT4] = s->sym ? 0x6ef20b86U : 0x377905c3U;
 		if (s->st == 4U) {
 			s->st = 5;
 			s->regs++;
@@ -135,6 +215,54 @@ static uint32_t ploamu(void)
 		return 1U;
 	}
 	return 0U;
+}
+
+static int sim_open(const char *path, int flags, ...)
+{
+	(void)path;
+	(void)flags;
+	return 77;	/* only handed to sim_ioctl(); closing it fails */
+}
+
+/* URX tables: T-CONT entries as written, burst and drift counts */
+static uint32_t urx_read(void)
+{
+	const uint32_t mem = regs[ZX201_REG_URX_IND_CMD] >> 20 & 0xffU;
+	const uint32_t a = regs[ZX201_REG_URX_IND_CMD] & 0xfffffU;
+	uint32_t v;
+
+	if (mem == ZX201_URX_MEM_TCONT)
+		return urx_tcont[a & 0xfffU];
+	if (mem == ZX201_URX_MEM_ONU_ALARM) {
+		for (int i = 0; i < 2; i++) {
+			if (sl[i].st == 5U && a == sl[i].id)
+				return sl[i].cut ? ZX201_URX_ALARM_LOSI | ZX201_URX_ALARM_LOFI :
+				       sl[i].alm | ZX201_URX_ALARM_DOWI;
+		}
+		return ZX201_URX_ALARM_LOSI;
+	}
+	if (mem != ZX201_URX_MEM_ONU_INFO)
+		return 0;
+	if (a % ZX201_URX_ONU_INFO_WORDS == ZX201_URX_INFO_DRIFT_POS)
+		return drift;
+	for (int i = 0; i < 2; i++) {
+		if (sl[i].st == 5U && a == sl[i].id * ZX201_URX_ONU_INFO_WORDS + ZX201_URX_INFO_BURST) {
+			v = sl[i].det & 0xffffU;
+			sl[i].det = 0;
+			return v << 16;
+		}
+	}
+	return 0;
+}
+
+static void count_read(uint32_t *word, uint32_t data0)
+{
+	assert((word >= cnt_up && word < &cnt_up[FTTR_MAX_ONUS * 24]) ||
+	       (word >= cnt_down && word < &cnt_down[FTTR_MAX_ONUS * 2]));
+	if (++cnt_reads == cnt_stuck)
+		return;
+	regs[data0] = *word;
+	*word = 0;
 }
 
 static int sim_ioctl(int fd, unsigned long cmd, ...)
@@ -157,19 +285,53 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 		      (uint32_t)r->data[2] << 8 | r->data[3];
 		if (reg == ZX201_REG_PLOAMD_CTRL)
 			ploamd();
+		else if (reg == ZX201_REG_URX_GASP)
+			regs[reg] &= ~val;
 		else
 			regs[reg] = val;
+		if (reg == ZX201_REG_DBA_BWMDAT0)
+			dba_mem(val);
+		if (reg == ZX201_REG_DBA_CBAC && !val)
+			stalled = false;
+		if (reg == ZX201_REG_URX_IND_DATA0 &&
+		    regs[ZX201_REG_URX_IND_CMD] >> 20 == ZX201_URX_MEM_TCONT)
+			urx_tcont[regs[ZX201_REG_URX_IND_CMD] & 0xfffU] = val;
+		if (counters && reg == ZX201_REG_URX_IND_CMD && val >> 20 == 0x100U)
+			count_read(&cnt_up[val & 0xfffffU], ZX201_REG_URX_IND_DATA0);
+		else if (counters && reg == ZX201_REG_DTX_IND_CMD && val >> 20 == 0x103U)
+			count_read(&cnt_down[val & 0xfffffU], ZX201_REG_DTX_IND_DATA0);
+		return 0;
+	}
+	if (counters && cnt_reads == cnt_stuck &&
+	    (reg == ZX201_REG_URX_IND_STA || reg == ZX201_REG_DTX_IND_STA)) {
+		r->result_le = 0;
 		return 0;
 	}
 	switch (reg) {
+	case ZX201_REG_DTX_IND_STA:
 	case ZX201_REG_URX_IND_STA:
 	case ZX201_REG_URSM_IND_STA:
-	case ZX201_REG_DBA_CHS:
 	case ZX201_REG_DBA_BWMST:
+	case ZX201_REG_INNER_LINK:
 		val = 1U;
 		break;
-	case ZX201_REG_DBA_CBAC:	/* the commit is done at once */
-		val = regs[reg] & ~(1U << 8);
+	case ZX201_REG_CHIP_ID:
+		val = 0x201d0000U;
+		break;
+	case ZX201_REG_DBA_CHS:		/* sn_end, tbl_ack, ch_sel */
+		val = 7U;
+		break;
+	case ZX201_REG_DBA_CPU_CTRL:	/* sn_start: the window is taken at once */
+		val = regs[reg] & ~ZX201_DBA_CPU_SN_START;
+		break;
+	case ZX201_REG_DBA_EOM_EOF_CNT:	/* a map every 500 us */
+		val = (uint32_t)(now_us / 500) << 16;
+		break;
+	case ZX201_REG_DBA_CBAC:	/* ready, and the commit is done at once */
+		val = (regs[reg] & ~(1U << 8)) | 1U << 16 | (stalled ? 1U << 8 : 0U);
+		break;
+	case ZX201_REG_URX_IND_DATA0:
+		val = !counters && regs[ZX201_REG_URX_IND_CMD] & ZX201_URX_IND_RD ? urx_read() : regs[reg];
 		break;
 	case ZX201_REG_UPPPFDTS:
 		val = ploamu();
@@ -197,8 +359,10 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 	assert(n == sizeof(f));
 	memcpy(&f, buf, n);
 	for (int i = 0; i < 2; i++) {
-		if (sl[i].st != 5U || ntohs(f.gem_be) != sl[i].id)
+		if (sl[i].st != 5U || sl[i].cut || ntohs(f.gem_be) != sl[i].id)
 			continue;
+		if (sl[i].hung)
+			break;
 		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me)
 			break;
 		rnd ^= rnd << 13;
@@ -214,6 +378,10 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 		} else {
 			f.content[3] = sl[i].sync;
 		}
+		if ((f.msg_type & 0x1fU) == 15U)
+			sl[i].resets++;
+		if ((f.msg_type & 0x1fU) == 9U && ntohs(f.me_class_be) == 268U)
+			f.content[0] = sl[i].gem_res;
 		f.msg_type = 0x20U | (f.msg_type & 0x1fU);
 		rxq[rxn++] = f;
 		break;
@@ -237,7 +405,18 @@ static ssize_t sim_recv(int fd, void *buf, size_t n, int flags)
 /* The other files */
 void fttr_sync_datapath_sysfs(struct fttr_ctx *c, bool force) { (void)c; (void)force; }
 void fttr_flush_onu_datapath(uint8_t onu_id) { (void)onu_id; }
-void fttr_schedule_relight(struct fttr_ctx *c, int ms) { (void)c; (void)ms; laser_restarts++; }
+static bool cure_mute_on_relight;
+void fttr_schedule_relight(struct fttr_ctx *c, int ms)
+{
+	(void)c;
+	(void)ms;
+	laser_restarts++;
+	if (cure_mute_on_relight) {
+		cure_mute_on_relight = false;
+		sl[0].mute_me = 0U;
+		sl[0].sync = 1U;
+	}
+}
 double ux3326_sample_burst_rssi_dbm(struct fttr_ctx *c) { (void)c; return -20.0; }
 enum fttr_bob_chip ux3326_detect_chip(void) { return 0; }
 bool fttr_dt_read_str(const char *p, char *v, size_t l) { (void)p; (void)v; (void)l; return false; }
@@ -247,10 +426,15 @@ static bool run(int sec, bool stop)
 {
 	const int64_t end = now_us + sec * 1000000LL;
 	int64_t poll = now_us, prov = now_us;
+	static int64_t los;
 
 	while (now_us < end) {
 		sim_usleep(10000);
 		omci_olt_handle_rx(&ctx);
+		if (now_us >= los || now_us < los - 1000000) {
+			zx201_olt_los_tick(&ctx);
+			los = now_us + FTTR_LOS_SCAN_MS * 1000;
+		}
 		if (now_us >= prov) {
 			(void)omci_olt_provision_tick(&ctx);
 			prov = now_us + 250000;
@@ -282,6 +466,7 @@ static void start(uint8_t loid_mode, unsigned int bad)
 	memset(&ctx, 0, sizeof(ctx));
 	memset(sl, 0, sizeof(sl));
 	memset(regs, 0, sizeof(regs));
+	memset(&win, 0, sizeof(win));
 	rxn = 0;
 	laser_restarts = 0;
 	now_us = 1000000000;
@@ -320,6 +505,77 @@ static void test_cured(uint8_t mode, bool quiet, int within)
 	       quiet ? ", no BIP errors" : "", (long long)(now_us - t0) / 1000000, sl[1].regs);
 	assert(sl[1].regs == 2U && sl[0].regs == 1U && !laser_restarts);
 	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !ctx.onus[1].reregs);
+}
+
+static void test_onu_stats(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	struct zx201_onu_stats s;
+
+	start(FTTR_LOID_LEGACY, 0);
+	counters = true;
+	cnt_stuck = 0;
+	ctx.urx_ind_ok = false;
+	assert(zx201_olt_onu_stats(&ctx, 0, &s) == -EOPNOTSUPP);
+	ctx.urx_ind_ok = true;
+	assert(zx201_olt_onu_stats(&ctx, FTTR_MAX_ONUS, &s) == -EINVAL);
+	assert(zx201_olt_onu_stats(&ctx, 5, &s) == -ENOENT);
+
+	for (unsigned int id = 0; id < FTTR_MAX_ONUS; id++) {
+		ctx.onus[id].present = ctx.onus[id].online = true;
+		ctx.onus[id].onu_id = (uint8_t)id;
+		for (uint32_t i = 0; i < 24U; i++)
+			cnt_up[id * 24U + i] = (id + 1U) << 16 | i;
+		cnt_down[id * 2U] = 1000U + id;
+		cnt_down[id * 2U + 1U] = 2000U + id;
+		assert(!zx201_olt_onu_stats(&ctx, id, &s));
+		assert(s.up_ploam_valid == (id + 1U) << 16 && s.up_ploam_errors % 65536U == 1U);
+		assert(s.up_ploam_fifo_full % 65536U == 2U && s.up_fec_error_blocks % 65536U == 5U);
+		assert(s.up_fec_error_bits % 65536U == 6U && s.up_fec_corrected_blocks % 65536U == 7U);
+		assert(s.up_fec_code_blocks % 65536U == 8U && s.up_gem_bytes % 65536U == 16U);
+		assert(s.up_burst_detected == id + 1U && s.up_burst_lost == 12U);
+		assert(s.up_bip_errors == ((id + 1U) << 16 | 13U));
+		assert(s.up_gem_ogsl == id + 1U && s.up_gem_ocg == 15U);
+		assert(s.down_gem_frames == 1000U + id && s.down_payload_bytes == 2000U + id);
+		assert(!zx201_olt_onu_stats(&ctx, id, &s) && !s.up_gem_bytes && !s.up_burst_lost);
+	}
+
+	/* Shared with the DBA watchdog: neither side loses bursts to the other */
+	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
+	cnt_up[12] = 70U << 16 | 3U;
+	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
+	assert(o->burst_valid && o->burst_det_delta == 70U && o->burst_lost_delta == 3U);
+	cnt_up[12] = 5U << 16 | 1U;
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && s.up_burst_detected == 75U && s.up_burst_lost == 4U);
+	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
+	assert(o->burst_det_delta == 5U && o->burst_lost_delta == 1U);
+	/* The drift monitor takes nothing from either */
+	cnt_up[12] = 6U << 16 | 2U;
+	cnt_up[13] = 4U;
+	zx201_drift_dump(&ctx, o, 0, 0);
+	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
+	assert(o->burst_det_delta == 6U && o->burst_lost_delta == 2U);
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && s.up_burst_detected == 6U);
+	assert(s.up_burst_lost == 2U && s.up_bip_errors == 4U);
+
+	/* What ranging left behind does not count */
+	cnt_up[12] = 9U << 16 | 2U;
+	cnt_up[13] = 3U;
+	zx201_onu_burst_reset(&ctx, o);
+	assert(!o->burst_det_pend && !o->burst_lost_pend && !o->burst_det_o5);
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s));
+	assert(!s.up_burst_detected && !s.up_burst_lost && !s.up_bip_errors);
+
+	/* Any read that does not complete fails the call */
+	for (unsigned int n = 1; n <= 13U; n++) {
+		cnt_reads = 0;
+		cnt_stuck = n;
+		memset(&s, 0x55, sizeof(s));
+		assert(zx201_olt_onu_stats(&ctx, 0, &s) == -EIO && cnt_reads == n);
+		assert(s.up_ploam_valid == 0x55555555U);
+	}
+	counters = false;
+	printf("onu_stats: %u slaves\n", FTTR_MAX_ONUS);
 }
 
 /* Never gets better: FTTR_REREG_MAX tries, the other one is left alone */
@@ -374,6 +630,40 @@ static void test_loss_over(void)
 	assert(sl[1].regs == 1U && sl[0].regs == 1U && !laser_restarts);
 }
 
+/* A slave that never counts its MIB data sync: provisioned once, unless its
+ * GEM port is gone. That one is provisioned again, but not for ever.
+ */
+static void test_no_sync_count(void)
+{
+	start(FTTR_LOID_LEGACY, 0);
+	sl[1].sync = 0;
+	run(600, false);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].resets == 1U);
+	assert(ctx.onus[1].mib_zero_logged && !ctx.onus[1].prov_tries);
+	sl[1].gem_res = 2;		/* not supported: says nothing */
+	run(600, false);
+	assert(sl[1].resets == 1U);
+	sl[1].gem_res = 5;		/* unknown instance */
+	for (int i = 0; i < 600 && sl[1].resets == 1U; i++)
+		run(1, false);
+	assert(sl[1].resets == 2U);
+	sl[1].gem_res = 0;
+	run(600, false);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].resets == 2U);
+	sl[1].gem_res = 5;
+	run(3600, false);
+	assert(sl[1].resets == 2U + FTTR_OMCI_MAX_TRIES);
+	/* One that does count is still repaired at once */
+	sl[1].gem_res = 0;
+	sl[1].sync = 1;
+	run(60, false);
+	sl[1].sync = 0;
+	run(10, false);
+	assert(sl[1].resets == 3U + FTTR_OMCI_MAX_TRIES);
+	assert(sl[1].regs == 1U && sl[0].regs == 1U && sl[0].resets == 1U && !laser_restarts);
+	printf("no MIB data sync count: passed\n");
+}
+
 /* What counts as a timed-out run of the LOID check */
 static void test_auth_timeouts(void)
 {
@@ -424,9 +714,539 @@ static void test_due(void)
 	assert(!fttr_rereg_due(&o, 1000000));
 }
 
+/* The daemon start, the laser on; slaves come afterwards */
+static void hw_start(bool native, uint8_t urx_profile, uint8_t dba_mode)
+{
+	const struct fttr_loid_opts lo = { .auth = NULL };
+
+	memset(&ctx, 0, sizeof(ctx));
+	memset(sl, 0, sizeof(sl));
+	memset(regs, 0, sizeof(regs));
+	memset(bwm, 0, sizeof(bwm));
+	memset(&win, 0, sizeof(win));
+	memset(windows, 0, sizeof(windows));
+	memset(tcont, 0, sizeof(tcont));
+	memset(ebl, 0, sizeof(ebl));
+	unlink(ZX201_DBA_SAVE);
+	unlink(ZX201_DBA_GUARD);
+	rxn = 0;
+	laser_restarts = 0;
+	frames_us = sop = bip = drift = 0;
+	now_us = 1000000000;
+	rnd = 1;
+	for (int i = 0; i < 2; i++) {
+		sl[i].st = 3;
+		memcpy(sl[i].sn, "TEST\0\0\0", 8);
+		sl[i].sn[7] = (uint8_t)(i + 1);
+		sl[i].sync = 1U;
+	}
+	regs[ZX201_REG_PON_SERDES_RATE] = native ? 0x62002200U : 0x60002200U;
+	regs[ZX201_REG_GREG_XGPON_SEL] = 0x02000254U;
+	regs[ZX201_REG_URX_PON_201] = 0x07f907ffU;
+	regs[ZX201_REG_DBA_SYM_GPON_CFG] = 3U;
+	ctx.periph_fd = -1;
+	ctx.omci_sock = 5;
+	assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
+	ctx.cfg.enabled = true;
+	ctx.cfg.auto_auth = true;
+	ctx.cfg.urx_profile = urx_profile;
+	ctx.cfg.dba_mode = dba_mode;
+	ctx.cfg.drift_mode = FTTR_DRIFT_AUTO;
+	ctx.cfg.drift_limit = FTTR_DRIFT_LIMIT;
+	ctx.cfg.drift_interval_ms = FTTR_DRIFT_INTERVAL_MS;
+	ctx.bosa.calibrated = true;
+	ctx.cfg.gpon_sym = want_sym;
+	ctx.cfg.t3_ranged = want_t3;
+	assert(zx201_olt_hw_init(&ctx) == 0);
+	assert(ctx.urx_2x == !native && ctx.urx_ind_ok);
+	assert(ctx.dba_hw == (dba_mode == FTTR_DBA_HW || (dba_mode == FTTR_DBA_AUTO && !native)));
+	assert(zx201_olt_set_laser(&ctx, true) == 0);
+}
+
+/* The daemon start with a 2x or a native SerDes, then one slave up to O5 */
+static uint16_t up_one(bool native, uint8_t urx_profile, uint8_t dba_mode, uint8_t t3_ranged)
+{
+	want_t3 = t3_ranged;
+	hw_start(native, urx_profile, dba_mode);
+	want_t3 = 0;
+	sl[0].here = true;
+	run(100, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !laser_restarts);
+	return ebl[ctx.onus[0].onu_id];
+}
+
+static void test_receiver(void)
+{
+	/* Native: the values tested on a G7615V2, static map, 0x77 throughout */
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0) == 0x7777U);
+	assert(regs[ZX201_REG_URX_RXCFG] == 0x000010eeU);
+	assert(regs[ZX201_REG_GREG_XGPON_SEL] == 0x02000e54U);
+	assert(regs[ZX201_REG_URX_WIN_CFG] == 0x3f173019U);
+	assert(regs[ZX201_REG_URX_OPT_RSTCFG] == 0x000d0034U);
+	assert(regs[ZX201_REG_URX_BCDR_RSTCFG] == 0x0000142fU);
+	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U);
+	assert(regs[ZX201_REG_URX_PON_201] == 0x07fd07ffU);
+	assert(ctx.dba_reason == FTTR_DBA_R_NATIVE && ctx.onus[0].t3_ranged == FTTR_T3_NATIVE);
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0x20U) == 0x7720U);
+	/* Hardware DBA when asked for: its gap is smaller */
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_HW, 0) == (0x7700U | FTTR_T3_RANGED_MAX_HW));
+
+	/* 2x, legacy receiver setup: DBA auto is the hardware one, the
+	 * preamble override does not count
+	 */
+	assert(up_one(false, FTTR_URX_LEGACY, FTTR_DBA_AUTO, 0x20U) == 0x2820U);
+	assert(ctx.urx_prof == FTTR_URX_LEGACY && regs[ZX201_REG_URX_RXCFG] == 0x000010eeU);
+	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x0bU);
+	assert(up_one(false, FTTR_URX_LEGACY, FTTR_DBA_STATIC, 0) == 0x2820U);
+	assert(ctx.dba_reason == FTTR_DBA_R_CONFIG);
+	assert(up_one(false, FTTR_URX_STOCK, FTTR_DBA_HW, 0) == 0x7711U);
+	assert(ctx.urx_prof == FTTR_URX_STOCK && regs[ZX201_REG_URX_RXCFG] == 0x0000010cU);
+	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x08U);
+}
+
+/* The receiver setup that goes with gpon_sym */
+static void test_sym_setup(void)
+{
+	want_sym = true;
+	hw_start(false, FTTR_URX_LEGACY, FTTR_DBA_STATIC);
+	assert(ctx.sym && ctx.urx_prof == FTTR_URX_STOCK);
+	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x08U);
+	assert(regs[ZX201_REG_GREG_XGPON_SEL] == 0x00000f54U);
+	assert(regs[ZX201_REG_URX_RXCFG] == 0x0000010cU);
+	assert(regs[ZX201_REG_DBA_PLO_BYTE_G] == 0x31013100U);
+	assert(regs[ZX201_REG_DBA_PLO_BYTE_G2] == 0x51014200U);
+	run(20, false);
+	assert(windows[0] && windows[1]);
+	hw_start(true, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	assert(!ctx.sym);
+	run(20, false);
+	assert(windows[0] && !windows[1]);
+	want_sym = false;
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	assert(!ctx.sym && ctx.urx_prof == FTTR_URX_STOCK);
+	run(20, false);
+	assert(windows[0] && !windows[1]);
+}
+
+/* The entries of the T-CONT table by rate, without the mini-OLT */
+static uint32_t field(const uint32_t *w, unsigned int hi, unsigned int lo)
+{
+	uint32_t v = 0;
+
+	for (unsigned int b = hi + 1U; b-- > lo;)
+		v = v << 1 | (w[b / 32U] >> b % 32U & 1U);
+	return v;
+}
+
+static void check_tcont(const uint32_t *w, bool data, bool sym, uint32_t ass, uint32_t bmax)
+{
+	assert(field(w, 68, 68) == sym);			/* rate_mode */
+	/* OMCC: 44 units at both rates; 100000 B/s is 50 or 25 units, at least 44 */
+	assert(field(w, 19, 0) == (data && !sym ? 50U : 44U));	/* fix */
+	assert(field(w, 39, 20) == (data ? ass : 0U));
+	assert(field(w, 59, 40) == (data ? bmax : 44U));
+}
+
+static void test_dba_rates(void)
+{
+	/* gpon only, sym only, mixed both ways */
+	static const uint8_t rate[4][2] = { { 0, 0 }, { 1, 1 }, { 0, 1 }, { 1, 0 } };
+
+	for (int c = 0; c < 4; c++) {
+		const struct fttr_dba_in in[2] = {
+			{ .onu_id = 0, .rate = rate[c][0], .data = true },
+			{ .onu_id = 1, .rate = rate[c][1], .data = true },
+		};
+		struct fttr_dba_table t;
+
+		fttr_dba_build(in, 2, 0, 0, &t);
+		assert(t.n == 4U && t.gap_head == 0U && t.new_head == 0x100U && !t.ass_scaled);
+		for (int i = 0; i < 2; i++) {
+			const bool sym = rate[c][i];
+
+			assert(t.e[2 * i].alloc == i && t.e[2 * i + 1].alloc == 0x100 + i);
+			check_tcont(t.e[2 * i].w, false, sym, 0, 0);
+			/* 200000 B/s and 1230 Mb/s in 2000 B/s, or 2460 Mb/s in 4000 B/s */
+			check_tcont(t.e[2 * i + 1].w, true, sym, sym ? 50U : 100U, 76875U);
+			/* The same share of the time */
+			assert(t.e[2 * i + 1].weight >= 1022U);
+		}
+		/* 100 Mb/s assured, 1000 Mb/s at most for each: half the units at 2.488G */
+		fttr_dba_build(in, 2, 100, 1000, &t);
+		for (int i = 0; i < 2; i++)
+			check_tcont(t.e[2 * i + 1].w, true, rate[c][i], rate[c][i] ? 3125U : 6250U,
+				    rate[c][i] ? 31250U : 62500U);
+		/* 2 x 700 Mb/s assured: too much for two at 1.244G only */
+		fttr_dba_build(in, 2, 700, 0, &t);
+		assert(t.ass_scaled == (c == 0));
+		assert(t.e[0].fix + t.e[1].fix + t.e[2].fix + t.e[3].fix +
+		       t.e[1].ass + t.e[3].ass <= FTTR_DBA_ASS_BUDGET);
+	}
+}
+
+/* Two slaves up to service, each at its own rate */
+static void test_rates(uint8_t dba_mode, bool sym0, bool sym1)
+{
+	const bool sym[2] = { sym0, sym1 };
+	const uint32_t eqd = (19440U + 14201U - 1475U) * 8U - 2U;
+	uint32_t eqd0[2];
+
+	want_sym = true;
+	hw_start(false, FTTR_URX_AUTO, dba_mode);
+	for (int i = 0; i < 2; i++) {
+		sl[i].sym = sym[i];
+		sl[i].here = true;
+		run(60, false);
+	}
+	assert(regs[ZX201_REG_DBA_SYM_GPON_CFG] == (dba_mode == FTTR_DBA_HW ? 0U : 3U));
+	for (int i = 0; i < 2; i++) {
+		const struct fttr_onu *o = &ctx.onus[i];
+		const uint8_t id = o->onu_id;
+
+		assert(o->state == ONU_STATE_OMCI_SYNCED && sl[i].regs == 1U);
+		assert(o->rate == (sym[i] ? FTTR_RATE_SYM : FTTR_RATE_GPON));
+		/* The same fibre: the same EqD, without the 2x step at 2.488G */
+		assert(o->eqd_bits == eqd && o->eqd_adj == (sym[i] ? 0U : FTTR_EQD_ADJ_2X));
+		assert(ebl[id] == (sym[i] ? 0x774eU : 0x7711U));
+		eqd0[i] = o->eqd_bits;
+		if (dba_mode == FTTR_DBA_HW) {
+			check_tcont(tcont[id], false, sym[i], 0, 0);
+			check_tcont(tcont[0x100 + id], true, sym[i], sym[i] ? 50U : 100U, 76875U);
+		}
+	}
+	assert(ebl[0xff] == 0x7711U && ebl[0xfe] == 0x774eU);
+	assert(ctx.sym_sn == (unsigned int)sym0 + sym1 && !laser_restarts && !ctx.sym_garbled);
+	if (dba_mode == FTTR_DBA_STATIC) {
+		for (int k = 0; k < 4; k++) {	/* OMCC, data, OMCC, data */
+			const struct zx201_bwm_entry *e = &bwm[1][k];
+
+			assert((e->hi >> 12 & 0xfffU) == (uint32_t)(k / 2 + k % 2 * 0x100));
+			assert(!!(e->hi & ZX201_BWM_RATEMODE) == sym[k / 2]);
+			assert(!!(e->hi & ZX201_BWM_END_OF_MAP) == (k == 3));
+		}
+		/* Even in time, whatever the rates */
+		assert((bwm[1][1].lo & 0xffffU) - (bwm[1][0].lo >> 16) ==
+		       (bwm[1][3].lo & 0xffffU) - (bwm[1][2].lo >> 16));
+	}
+	/* 10 bits early on average: followed at 1.244G, only measured at 2.488G */
+	drift = 1000U << 16 | 10000U;
+	for (int n = 0; n < 3; n++) {
+		sim_usleep(100000);
+		zx201_olt_drift_tick(&ctx);
+	}
+	drift = 0;
+	for (int i = 0; i < 2; i++) {
+		assert(ctx.onus[i].drift_avg_pos == 10U);
+		assert(sym[i] ? ctx.onus[i].eqd_bits == eqd0[i] : ctx.onus[i].eqd_bits < eqd0[i]);
+	}
+	/* Errors with a 2.488G slave online: no sweep, no laser restart */
+	if (sym0 || sym1) {
+		sl[1].noisy = true;
+		run(600, false);
+		assert(!laser_restarts && sl[0].regs == 1U && sl[1].regs == 1U);
+		assert(ctx.onus[0].t3_ranged == (sym0 ? 0x4eU : 0x11U));
+		assert(ctx.onus[1].t3_ranged == (sym1 ? 0x4eU : 0x11U));
+		sl[1].noisy = false;
+	}
+	/* The same slave back at the other rate */
+	sl[1].st = 3;
+	sl[1].sym = !sym1;
+	run(100, false);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].regs == 2U);
+	assert(ctx.onus[1].rate == (sym1 ? FTTR_RATE_GPON : FTTR_RATE_SYM));
+	if (dba_mode == FTTR_DBA_HW)
+		check_tcont(tcont[0x101], true, !sym1, !sym1 ? 50U : 100U, 76875U);
+	else
+		assert(!!(bwm[1][3].hi & ZX201_BWM_RATEMODE) == !sym1);
+	assert(ctx.dba_hw == (dba_mode == FTTR_DBA_HW) && !ctx.dba_fallbacks);
+	want_sym = false;
+	printf("%s DBA, slaves at %s and %s: passed\n", dba_mode == FTTR_DBA_HW ? "hardware" : "static",
+	       sym0 ? "2.488G" : "1.244G", sym1 ? "2.488G" : "1.244G");
+}
+
+/* The static map stalls with a slave of each rate in service: the maps are
+ * set up again, the grants come back with their rates and both stay online
+ */
+static void test_dba_stall(void)
+{
+	int64_t t0;
+
+	want_sym = true;
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	for (int i = 0; i < 2; i++) {
+		sl[i].sym = i;
+		sl[i].here = true;
+		run(60, false);
+	}
+	assert(ctx.dba_active && !ctx.dba_fail_streak && !ctx.dba_recover_mono);
+	stalled = true;
+	t0 = now_us;
+	while (!ctx.dba_recover_mono && now_us < t0 + 60000000)
+		run(1, false);
+	assert(ctx.dba_recover_mono && !stalled);
+	while (!ctx.dba_active && now_us < t0 + 60000000)
+		run(1, false);
+	printf("static map stalled: granted again %lld s later\n", (long long)(now_us - t0) / 1000000);
+	assert(ctx.dba_active && !ctx.dba_fail_streak);
+	run(60, false);
+	assert(regs[ZX201_REG_DBA_SYM_GPON_CFG] == 3U && !ctx.dba_hw);
+	for (int k = 0; k < 4; k++) {
+		assert((bwm[1][k].hi >> 12 & 0xfffU) == (uint32_t)(k / 2 + k % 2 * 0x100));
+		assert(!!(bwm[1][k].hi & ZX201_BWM_RATEMODE) == (k > 1));
+	}
+	assert(sl[0].regs == 1U && sl[1].regs == 1U && !laser_restarts);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[1].state == ONU_STATE_OMCI_SYNCED);
+	/* hw DBA writes no map: a commit that is refused is not a stall */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_HW);
+	assert(zx201_dba_commit_bwmap(&ctx, &bwm[1][0], 1, 0) == -EBUSY);
+	assert(ctx.dba_active && !ctx.dba_fail_streak);
+	want_sym = false;
+}
+
+/* Two slaves in service at 1.244G */
+static void two_up(bool native, uint8_t dba_mode)
+{
+	hw_start(native, FTTR_URX_AUTO, dba_mode);
+	for (int i = 0; i < 2; i++) {
+		sl[i].here = true;
+		run(60, false);
+		assert(ctx.onus[i].state == ONU_STATE_OMCI_SYNCED && sl[i].regs == 1U);
+	}
+}
+
+/* Seconds until a slave is taken offline */
+static int offline_after(int i, int max)
+{
+	const int64_t t0 = now_us;
+
+	while (ctx.onus[i].online && now_us < t0 + max * 1000000LL)
+		run(1, false);
+	return (int)((now_us - t0) / 1000000);
+}
+
+static void gasp(int i)
+{
+	if (regs[ZX201_REG_URX_RXCFG] & 1U << 8)
+		regs[ZX201_REG_URX_GASP] |= 1U << sl[i].id;
+	else
+		sl[i].gasp = true;
+	run(2, false);
+	assert(!sl[i].gasp && !regs[ZX201_REG_URX_GASP]);
+}
+
+static void test_no_light(bool native, uint8_t dba_mode)
+{
+	const bool hw = dba_mode == FTTR_DBA_HW;
+	int t, t2;
+
+	/* One of two: gone in seconds, the other one stays, back on its own */
+	two_up(native, dba_mode);
+	sl[1].cut = true;
+	t = offline_after(1, 60);
+	assert(t >= 5 && t <= 9 && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+	run(60, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && sl[0].regs == 1U);
+	sl[1].cut = false;
+	sl[1].st = 3;
+	run(60, false);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].regs == 2U);
+	assert(ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER && !laser_restarts);
+
+	/* Light away for up to 3 s at a time, or the alarm bits while bursts or
+	 * only answers still arrive: it stays
+	 */
+	for (int n = 0; n < 40; n++) {
+		sl[1].cut = true;
+		run(1 + n % 3, false);
+		sl[1].cut = false;
+		run(1, false);
+	}
+	sl[1].alm = ZX201_URX_ALARM_LOSI | ZX201_URX_ALARM_LOFI;
+	run(120, false);
+	assert(ctx.onus[1].online && sl[1].regs == 2U);
+	sl[1].alm = 0;
+	run(5, false);
+
+	/* A dying gasp alone changes nothing; followed by silence it is the reason */
+	gasp(1);
+	run(60, false);
+	assert(ctx.onus[1].online && ctx.onus[1].gasp_mono);
+	sl[1].cut = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+	sl[1].cut = false;
+	sl[1].st = 3;
+	run(60, false);
+	assert(ctx.onus[1].online && !ctx.onus[1].gasp_mono);
+	sl[1].cut = true;
+	gasp(1);
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_POWER);
+	assert(ctx.onus[0].online && sl[0].regs == 1U && !laser_restarts && !ctx.dba_fallbacks);
+
+	/* The last one */
+	sl[0].cut = true;
+	t2 = offline_after(0, 60);
+	assert(t2 >= 5 && t2 <= 9);
+
+	/* Both together: with the hardware DBA the watchdog judges first */
+	two_up(native, dba_mode);
+	sl[0].cut = sl[1].cut = true;
+	t2 = offline_after(0, 60);
+	assert(t2 >= 5 && t2 <= 20 && ctx.dba_fallbacks == hw);
+	run(3, false);
+	assert(!ctx.onus[1].online);
+
+	/* Never seen without the alarm (a word that does not work), and the
+	 * laser off for a moment: as before
+	 */
+	two_up(native, dba_mode);
+	ctx.onus[1].los_armed = false;
+	sl[1].cut = true;
+	run(8, false);
+	assert(ctx.onus[1].online);
+	assert(ctx.onus[0].los_armed);
+	assert(!zx201_olt_set_laser(&ctx, false) && !ctx.onus[0].los_armed);
+	printf("no light, %s receiver, %s DBA: offline after %d s\n",
+	       native ? "native" : "2x", hw ? "hardware" : "static", t);
+}
+
+/* Its software hangs, or its bursts are never counted: offline as before, but
+ * the reason is not "no light"
+ */
+static void test_hung(bool native, uint8_t dba_mode)
+{
+	int t, tk;
+
+	two_up(native, dba_mode);
+	sl[1].hung = true;
+	t = offline_after(1, 60);
+	assert(t >= 29 && t <= 35 && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* A dying gasp, but it keeps sending: not the power either */
+	two_up(native, dba_mode);
+	gasp(1);
+	sl[1].hung = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* Held by its bursts first */
+	two_up(native, dba_mode);
+	ctx.cfg.keepalive_by_burst = true;
+	sl[1].hung = true;
+	tk = offline_after(1, 200);
+	assert(tk >= 119 && tk <= 125 && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* No light, without the alarm word: the counter tells */
+	two_up(native, dba_mode);
+	ctx.onus[1].los_armed = false;
+	sl[1].cut = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+
+	/* Not one burst counted since it registered. Alone, so the laser would
+	 * restart for it, see test_solo_omci_relock()
+	 */
+	hw_start(native, FTTR_URX_AUTO, dba_mode);
+	sl[1].here = sl[1].hung = sl[1].uncounted = true;
+	for (int i = 0; i < 60 && !ctx.onus[0].online; i++)
+		run(1, false);
+	assert(ctx.onus[0].online);
+	ctx.onus[0].omci_relocks = FTTR_MAX_RELOCKS;
+	(void)offline_after(0, 60);
+	assert(!ctx.onus[0].online && ctx.onus[0].offline_why == FTTR_OFFLINE_OTHER);
+	assert(!laser_restarts);
+	printf("hung slave, %s receiver, %s DBA: offline after %d s, %d s with keepalive_by_burst\n",
+	       native ? "native" : "2x", dba_mode == FTTR_DBA_HW ? "hardware" : "static", t, tk);
+}
+
+/* A lone slave whose OMCI stack wedges in O5: the laser is bounced and it
+ * provisions again, without needing another slave in service.
+ */
+static void test_solo_omci_relock(void)
+{
+	start(FTTR_LOID_LEGACY, 0);
+	sl[1].here = false;
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = true;
+	run(120, false);
+	printf("solo OMCI wedge: %u laser restart(s), state %u, timeouts %u\n",
+	       laser_restarts, ctx.onus[0].state, ctx.onus[0].omci_timeouts);
+	assert(laser_restarts == 1U);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+	assert(ctx.onus[0].omci_relocks == 0U);
+}
+
+/* A lone slave that loses its light before it is provisioned: its OMCI runs time
+ * out too, but the laser stays on and the reason is kept
+ */
+static void test_solo_dark(void)
+{
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	sl[0].here = true;
+	sl[0].mute_me = 266U;
+	for (int i = 0; i < 60 && !ctx.onus[0].online; i++)
+		run(1, false);
+	run(5, false);
+	assert(ctx.onus[0].online && ctx.onus[0].state == ONU_STATE_O5_OPERATION);
+	assert(ctx.onus[0].omci_timeouts < FTTR_REREG_TIMEOUTS);
+	sl[0].cut = true;
+	(void)offline_after(0, 60);
+	assert(!ctx.onus[0].online && ctx.onus[0].offline_why == FTTR_OFFLINE_SILENT);
+	assert(!laser_restarts);
+	unlink(ZX201_DBA_SAVE);
+	unlink(ZX201_DBA_GUARD);
+}
+
+/* Permanently wedged lone slave must stop bouncing the laser after cap,
+ * and a second synced slave must prevent laser relock altogether.
+ */
+static void test_solo_omci_relock_bounds(void)
+{
+	start(FTTR_LOID_LEGACY, 0);
+	sl[1].here = false;
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = false;
+	run(3600, false);
+	printf("solo OMCI permanent wedge: %u laser restart(s), omci_relocks %u\n",
+	       laser_restarts, ctx.onus[0].omci_relocks);
+	assert(laser_restarts <= FTTR_MAX_RELOCKS);
+	assert(ctx.onus[0].omci_relocks == FTTR_MAX_RELOCKS);
+
+	/* Second slave in service: wedged slave must not bounce the laser */
+	start(FTTR_LOID_LEGACY, 0);
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = false;
+	run(600, false);
+	printf("dual ONU (one synced, one wedged): %u laser restart(s)\n",
+	       laser_restarts);
+	assert(laser_restarts == 0U);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED);
+}
+
 int main(void)
 {
+	test_receiver();
+	test_dba_rates();
+	test_sym_setup();
+	for (int i = 0; i < 4; i++) {
+		test_rates(FTTR_DBA_STATIC, i & 1, i & 2);
+		test_rates(FTTR_DBA_HW, i & 1, i & 2);
+	}
+	test_dba_stall();
+	test_no_light(false, FTTR_DBA_HW);
+	test_no_light(false, FTTR_DBA_STATIC);
+	test_no_light(true, FTTR_DBA_STATIC);
+	test_hung(false, FTTR_DBA_HW);
+	test_hung(false, FTTR_DBA_STATIC);
+	test_hung(true, FTTR_DBA_STATIC);
+	unlink(ZX201_DBA_SAVE);
+	unlink(ZX201_DBA_GUARD);
 	test_due();
+	test_onu_stats();
 	test_cured(FTTR_LOID_LEGACY, false, 120);
 	test_cured(FTTR_LOID_LEGACY, true, 120);
 	test_cured(FTTR_LOID_ONLY, false, 180);
@@ -435,7 +1255,11 @@ int main(void)
 	test_mute_me(12);
 	test_mute_me(3000);
 	test_loss_over();
+	test_no_sync_count();
 	test_auth_timeouts();
+	test_solo_omci_relock();
+	test_solo_omci_relock_bounds();
+	test_solo_dark();
 	printf("test_rereg: all passed\n");
 	return 0;
 }

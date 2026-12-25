@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mt76
-PKG_RELEASE:=29
+PKG_RELEASE:=38
 
 PKG_LICENSE:=BSD-3-Clause-Clear
 PKG_LICENSE_FILES:=
@@ -323,7 +323,7 @@ define KernelPackage/mt7996e
   $(KernelPackage/mt76-default)
   TITLE:=MediaTek MT7996E wireless driver
   DEPENDS+=@PCI_SUPPORT +kmod-mt76-connac +kmod-hwmon-core +@DRIVER_11AX_SUPPORT \
-  	   +@KERNEL_RELAY +@DRIVER_11BE_SUPPORT +TARGET_zte:kmod-zte-npu
+	   +@KERNEL_RELAY +@DRIVER_11BE_SUPPORT +TARGET_zte:kmod-zte-npu
   FILES:= $(PKG_BUILD_DIR)/mt7996/mt7996e.ko
   AUTOLOAD:=$(call AutoProbe,mt7996e)
 endef
@@ -425,12 +425,6 @@ ifdef CONFIG_PACKAGE_CFG80211_TESTMODE
   PKG_MAKE_FLAGS += CONFIG_NL80211_TESTMODE=y
 endif
 
-# ZTE ZX279133 NPU boards (G7615AV5 MT7916, G100P MT7993): platform-wide
-# mt76 tweaks that apply with or without kmod-mt7915e (e.g. NAPI mode).
-ifdef CONFIG_TARGET_zte
-  NOSTDINC_FLAGS += -DCONFIG_MT76_ZTE_PLATFORM
-endif
-
 ifdef CONFIG_PACKAGE_kmod-mt76-usb
   PKG_MAKE_FLAGS += CONFIG_MT76_USB=m
 endif
@@ -523,8 +517,8 @@ ifdef CONFIG_PACKAGE_kmod-mt7996e
     NOSTDINC_FLAGS += -DCONFIG_MT76_NPU
     NOSTDINC_FLAGS += -DCONFIG_MT7996_NPU
   endif
-  # ZX279133 WOE adapter (patch 210); its Makefile adds the -D flags
-  # only when the kernel also has CONFIG_ZTE_ZX279133_ETH.
+  # ZX279133 WOE adapter; the driver Makefile adds the -D flags only when the
+  # kernel has CONFIG_ZTE_ZX279133_ETH.
   ifdef CONFIG_TARGET_zte
     PKG_MAKE_FLAGS += CONFIG_MT7996_ZTE_WOE=y
   endif

@@ -4,7 +4,7 @@
 
     python3 target/linux/zte/tests/test_woe_reo_watchdog.py <patched mt76 tree>
 
-Takes the decision part of the mt7915e watchdog (mt76 patch 201) out of the
+Takes the decision part of the mt7915e watchdog (mt76 patch 200) out of the
 patched driver, builds it with the host compiler ($CC, default cc) and runs it
 on a model of one TID: the NPU window, the station's SNs, the RX airtime
 counter and the frames without data that the CPU sees. The idle windows are
@@ -259,6 +259,31 @@ int main(void)
 			if (ms - t == 5000 || ms - t == 7000)
 				drop((sn - 64 + (ms - t) / 1000) & 0xfff);
 		CHECK(!verdict, "two late frames: %d", verdict);
+		/*
+		 * The CPU holds back the trap queues. 64 duplicates of a lost
+		 * block ack reach it in batches over 1.5 s, then the phone idles.
+		 */
+		start(p); flow(5000, 20, 0, 60, 0, 0);
+		for (t = ms; ms < t + 60000; tick())
+			if ((ms - t) % 100 == 0 && ms - t < 1600)
+				for (i = 0; i < 4; i++)
+					drop((sn - 64 + (ms - t) / 25 + i) & 0xfff);
+		CHECK(!verdict, "duplicates, held back: %d", verdict);
+		/* 10 s of them held back in a reset, then all at once */
+		start(p); flow(5000, 20, 0, 60, 0, 0);
+		for (t = ms; ms < t + 60000; tick())
+			if (ms - t == 10000)
+				for (i = 0; i < 64; i++)
+					drop((sn - 64 + i) & 0xfff);
+		CHECK(!verdict, "duplicates in one batch: %d", verdict);
+		/* a real fault, its traps in batches every 700 ms */
+		start(p); flow(5000, 20, 0, 60, 0, 0); jump(1652);
+		for (t = ms; ms < t + 60000 && !verdict; tick())
+			if ((ms - t) % 700 == 699)
+				for (i = 0; i < 35; i++)
+					data(60);
+		CHECK(verdict == MT7915_WOE_WD_DROPS && verdict_ms - t <= 5500,
+		      "fault, traps held back: %d after %lu", verdict, verdict_ms - t);
 		/* one old SN again and again */
 		start(p); flow(5000, 20, 0, 60, 0, 0);
 		for (t = ms; ms < t + 300000; tick())

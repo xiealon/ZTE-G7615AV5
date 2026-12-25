@@ -398,7 +398,7 @@ new file mode 100644
 index 000000000..f993ab2dd
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279128s-main.c
-@@ -0,0 +1,1569 @@
+@@ -0,0 +1,1576 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE zx279128s Ethernet switch and DMA driver
@@ -1689,16 +1689,23 @@ index 000000000..f993ab2dd
 +					       "zte,zx279128s-mdio"))
 +			return -EINVAL;
 +		ret = of_get_mac_address(port_np, addrs[port]);
-+		if (ret)
++		if (ret == -EPROBE_DEFER)
 +			return ret;
++		if (ret) {
++			memset(addrs[port], 0, ETH_ALEN);
++			dev_warn(dev, "%pOF: no MAC address (%d), using random\n",
++				 port_np, ret);
++			continue;
++		}
 +		if (!is_valid_ether_addr(addrs[port]))
 +			return -EINVAL;
++		for (i = 0; i < ZX_NUM_PORTS; i++)
++			if (test_bit(i, &have_addr) &&
++			    ether_addr_equal(addrs[i], addrs[port]))
++				return -EINVAL;
 +		__set_bit(port, &have_addr);
 +	}
-+	if (seen_ports != (BIT(0) | BIT(1) | BIT(3)) || have_addr != seen_ports ||
-+	    (ether_addr_equal(addrs[0], addrs[1]) ||
-+	     ether_addr_equal(addrs[0], addrs[3]) ||
-+	     ether_addr_equal(addrs[1], addrs[3])))
++	if (seen_ports != (BIT(0) | BIT(1) | BIT(3)))
 +		return -EINVAL;
 +
 +	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
@@ -1743,7 +1750,7 @@ index 000000000..f993ab2dd
 +		ret = -ERANGE;
 +		goto err_dma;
 +	}
-+	dev_info(dev, "Z500 WAN/LAN1 arena %pad size %u\n", &adapter->buf_pool_dma, ZX_DMA_ARENA_SIZE);
++	dev_dbg(dev, "DMA arena %pad size %u\n", &adapter->buf_pool_dma, ZX_DMA_ARENA_SIZE);
 +	adapter->tab0 = adapter->buffer_pool + ZX_TAB0_OFFSET;
 +	adapter->tab0_dma = adapter->buf_pool_dma + ZX_TAB0_OFFSET;
 +	adapter->tab1 = adapter->buffer_pool + ZX_TAB1_OFFSET;

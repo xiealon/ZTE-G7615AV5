@@ -122,7 +122,7 @@ static uint8_t g_rf = ZMESH_RF_2G | ZMESH_RF_5G; /* bands the next Renews must b
 /* One tick at @t; true when it sent Renews (one per band), which must be to agent n */
 static bool tick(struct zmeshd_state *st, uint64_t t, uint8_t n)
 {
-	uint64_t before = st->net.tx_errors;
+	uint64_t before = st->net.tx_frames + st->net.tx_errors;
 	const uint8_t *f = st->net.tx_buf;
 	struct zmesh_tlv_index tlvs;
 	struct zmesh_cmdu_hdr hdr;
@@ -130,9 +130,9 @@ static bool tick(struct zmeshd_state *st, uint64_t t, uint8_t n)
 	uint8_t mac[6];
 
 	renew_tick(st, t);
-	if (st->net.tx_errors == before)
+	if (st->net.tx_frames + st->net.tx_errors == before)
 		return false;
-	assert(st->net.tx_errors == before + (g_rf == (ZMESH_RF_2G | ZMESH_RF_5G) ? 2U : 1U));
+	assert(st->net.tx_frames + st->net.tx_errors == before + (g_rf == (ZMESH_RF_2G | ZMESH_RF_5G) ? 2U : 1U));
 	mk_mac(mac, n);
 	assert(memcmp(f, mac, 6U) == 0);
 	assert(memcmp(f + 6, g_ctrl, 6U) == 0);
@@ -396,9 +396,9 @@ static void test_other_agents(void)
 	}
 	renew_tick(st, t);
 	for (i = 0U; i < 3U; ++i) {
-		before = st->net.tx_errors;
+		before = st->net.tx_frames + st->net.tx_errors;
 		renew_tick(st, t + 10000U + 500U * i);
-		assert(st->net.tx_errors == before + 2U);
+		assert(st->net.tx_frames + st->net.tx_errors == before + 2U);
 		to[st->net.tx_buf[5] - 0x31U]++;
 	}
 	assert(to[0] == 1U && to[1] == 1U && to[2] == 1U);
@@ -493,9 +493,9 @@ static void test_profile_unset(void)
 	send_m1_rf(st, 0x71U, 0x71U, ZMESH_RF_2G, true);
 	assert(st->wsc_handshakes == 0U);
 	/* A sync sends the two multicast Renews and the FT state, no intent */
-	before = st->net.tx_errors;
+	before = st->net.tx_frames + st->net.tx_errors;
 	rpc_handle_sync(st, "{}", resp, sizeof(resp));
-	assert(st->net.tx_errors == before + 3U);
+	assert(st->net.tx_frames + st->net.tx_errors == before + 3U);
 	assert(run(st, &t, 600000U, 0x71U) == 0U);
 
 	/* A profile is set: asked, and answered from now on */
@@ -504,9 +504,9 @@ static void test_profile_unset(void)
 	assert(run(st, &t, 10500U, 0x71U) == 1U);
 	send_m1(st, 0x71U, 0x71U);
 	assert(st->wsc_handshakes == 1U && st->node_renew[0].bands == ZMESH_RENEW_BANDS);
-	before = st->net.tx_errors;
+	before = st->net.tx_frames + st->net.tx_errors;
 	rpc_handle_sync(st, "{}", resp, sizeof(resp));
-	assert(st->net.tx_errors == before + 4U);
+	assert(st->net.tx_frames + st->net.tx_errors == before + 4U);
 	state_done(st);
 	printf("[PASS] Untouched profile: no M2, no intent; asked again once it is set\n");
 }
@@ -602,9 +602,9 @@ static void test_admit(void)
 	assert(st->enrolled_count == 0U);
 
 	/* Let in: exactly this node, asked at once, again 10 s later, then served */
-	before = st->net.tx_errors;
+	before = st->net.tx_frames + st->net.tx_errors;
 	assert(strstr(admit(st, 0x81U), "\"ok\":true"));
-	assert(st->net.tx_errors == before + 2U);
+	assert(st->net.tx_frames + st->net.tx_errors == before + 2U);
 	assert(memcmp(st->net.tx_buf, mac, 6U) == 0);
 	assert(st->net.tx_buf[14 + 3] == ZMESH_CMDU_AP_AUTOCFG_RENEW);
 	assert(st->enrolled_count == 1U && enrolled_has(st, mac) && !waits(st, 0U));
@@ -648,6 +648,22 @@ static void test_admit(void)
 	printf("[PASS] Join gate: waiting node reported and let in by the user\n");
 }
 
+/* role=auto answers no M1, so it must not ask for one */
+static void test_role_auto(void)
+{
+	struct zmeshd_state *st = new_state();
+	uint16_t mid = st->mid_seq;
+
+	st->role = ZMESH_ROLE_AUTO;
+	assert(!broadcast_autocfg_renew(st));
+	assert(st->mid_seq == mid);
+	st->role = ZMESH_ROLE_CONTROLLER;
+	(void)broadcast_autocfg_renew(st);
+	assert(st->mid_seq == (uint16_t)(mid + 2U));
+	state_done(st);
+	printf("[PASS] role=auto: no Renew\n");
+}
+
 int main(void)
 {
 	(void)snprintf(g_dir, sizeof(g_dir), "/tmp/zmesh-renew.%d", (int)getpid());
@@ -661,6 +677,7 @@ int main(void)
 	test_not_asked();
 	test_profile_unset();
 	test_admit();
+	test_role_auto();
 	(void)unlink(g_conf);
 	(void)rmdir(g_dir);
 	printf("test_renew: all passed\n");

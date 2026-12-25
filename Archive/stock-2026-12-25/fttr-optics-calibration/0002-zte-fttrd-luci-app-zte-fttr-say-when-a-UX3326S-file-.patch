@@ -1,0 +1,63 @@
+From f0a60b74d3230986be155054b8b1f850f4003e91 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 06:02:18 +0800
+Subject: [PATCH] zte-fttrd, luci-app-zte-fttr: say when a UX3326S file is
+ incomplete
+
+A calibration file without a complete modulation table keeps the laser off,
+but the page said that no usable file was found. ubus status now has
+cal_problem and the page names the reason.
+
+Stock fills such a table with ux3326s_proc. That is not done here: which of
+its two reference tables applies depends on a factory record (SubBosaSn) that
+this firmware cannot read, and the wrong one gives wrong laser currents.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../htdocs/luci-static/resources/view/zte-fttr/optical.js       | 2 ++
+ .../luci-app-zte-fttr/root/usr/share/rpcd/ucode/luci.zte_fttr   | 2 ++
+ package/zte/zte-fttrd/src/zte_fttrd.c                           | 2 ++
+ 3 files changed, 6 insertions(+)
+
+diff --git a/package/zte/luci-app-zte-fttr/htdocs/luci-static/resources/view/zte-fttr/optical.js b/package/zte/luci-app-zte-fttr/htdocs/luci-static/resources/view/zte-fttr/optical.js
+index 95c7fb2f03..38efb1c641 100644
+--- a/package/zte/luci-app-zte-fttr/htdocs/luci-static/resources/view/zte-fttr/optical.js
++++ b/package/zte/luci-app-zte-fttr/htdocs/luci-static/resources/view/zte-fttr/optical.js
+@@ -87,6 +87,8 @@ return view.extend({
+ 		var calPill = !fttrEnabled ? api.pill('muted', 'FTTR 下行服务未启用') :
+ 			(olt.calibrated ? api.pill('ok', calFile + ' 校准已加载 (' + olt.cal_crc32 + ')') :
+ 			(olt.hw_ready && olt.bob_id_ok === false) ? api.pill('warn', '未识别到 ' + bobChip + ' 芯片，下行激光保持关闭') :
++			olt.cal_problem ? api.pill('warn', calFile + (olt.cal_problem.indexOf('modulation') === 0 ?
++				' 中的激光调制表不完整' : ' 内容不完整') + '，下行激光保持关闭') :
+ 			(olt.cal_loaded === false) ? api.pill('warn', '未找到可用的 ' + calFile + '，下行激光保持关闭') :
+ 			api.pill('warn', '未加载 ' + bobChip + ' 校准表'));
+ 		var upPath = api.upstreamPath(data);
+diff --git a/package/zte/luci-app-zte-fttr/root/usr/share/rpcd/ucode/luci.zte_fttr b/package/zte/luci-app-zte-fttr/root/usr/share/rpcd/ucode/luci.zte_fttr
+index 74004d46ca..862bb9b604 100644
+--- a/package/zte/luci-app-zte-fttr/root/usr/share/rpcd/ucode/luci.zte_fttr
++++ b/package/zte/luci-app-zte-fttr/root/usr/share/rpcd/ucode/luci.zte_fttr
+@@ -825,6 +825,8 @@ const methods = {
+ 					cal_crc32: daemon?.cal_crc32 ? sprintf('0x%08x', daemon.cal_crc32 & 0xffffffff) : '--',
+ 					cal_loaded: (daemon?.cal_loaded != null) ? !!daemon.cal_loaded : null,
+ 					cal_file: daemon?.cal_file || null,
++					/* The file is there but not complete */
++					cal_problem: daemon?.cal_problem ? clean_ascii(daemon.cal_problem, 96) : null,
+ 					bob_chip: daemon?.bob_chip || null,
+ 					bob_id_ok: (daemon?.bob_id_ok != null) ? !!daemon.bob_id_ok : null,
+ 					tx_dbm: olt_tx,
+diff --git a/package/zte/zte-fttrd/src/zte_fttrd.c b/package/zte/zte-fttrd/src/zte_fttrd.c
+index 08f61319d4..52f24a4cc8 100644
+--- a/package/zte/zte-fttrd/src/zte_fttrd.c
++++ b/package/zte/zte-fttrd/src/zte_fttrd.c
+@@ -1133,6 +1133,8 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
+ 	blobmsg_add_u8(&b, "cal_loaded", g_ctx.bosa.cal_loaded && !g_ctx.bosa.cal_rejected);
+ 	blobmsg_add_string(&b, "cal_file", ux3326_cal_file_name(&g_ctx.bosa));
+ 	if (g_ctx.bosa.chip == FTTR_BOB_UX3326S) {
++		if (g_ctx.bosa.cal_rejected)
++			blobmsg_add_string(&b, "cal_problem", ux3326s_cal_problem(&g_ctx.bosa) ?: "");
+ 		blobmsg_add_u32(&b, "cal_verify_errors", g_ctx.bosa.verify_errors);
+ 		blobmsg_add_double(&b, "olt_bosa_rx_dbm", g_ctx.bosa.rx_power_dbm);
+ 	}
+-- 
+2.53.0.windows.2
+

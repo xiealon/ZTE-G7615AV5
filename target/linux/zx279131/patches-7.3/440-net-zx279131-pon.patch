@@ -7,7 +7,7 @@ and binds PON RX directly through zx279131_pon.h.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-pon.c
-@@ -0,0 +1,3140 @@
+@@ -0,0 +1,3155 @@
 +/*
 + * ZTE ZX279131 standalone XPON driver for Linux 7.3
 + *
@@ -47,7 +47,9 @@ and binds PON RX directly through zx279131_pon.h.
 +#include <linux/netdevice.h>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
++#include <linux/mutex.h>
 +#include <linux/random.h>
++#include <linux/rcupdate.h>
 +#include <linux/slab.h>
 +#include <linux/skbuff.h>
 +#include <linux/string.h>
@@ -296,12 +298,16 @@ and binds PON RX directly through zx279131_pon.h.
 +
 +#include "zx279131_pon.h"
 +
-+static zx279131_pon_tx_fn zx131_tx_data_cb;
-+static zx279131_pon_omci_rx_fn zx131_omci_rx_cb;
++static zx279131_pon_tx_fn __rcu zx131_tx_data_cb;
++static zx279131_pon_omci_rx_fn __rcu zx131_omci_rx_cb;
++static DEFINE_MUTEX(zx131_cb_lock);
 +
 +int zx279131_pon_register_omci_rx(zx279131_pon_omci_rx_fn fn)
 +{
-+	WRITE_ONCE(zx131_omci_rx_cb, fn);
++	mutex_lock(&zx131_cb_lock);
++	rcu_assign_pointer(zx131_omci_rx_cb, fn);
++	mutex_unlock(&zx131_cb_lock);
++	synchronize_rcu();
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(zx279131_pon_register_omci_rx);
@@ -1128,10 +1134,12 @@ and binds PON RX directly through zx279131_pon.h.
 +/* -------------------------------------------------------------------------
 + * PON GEM data path helpers exported to omci1.ko
 + * ----------------------------------------------------------------------- */
-+int zx279131_pon_register_tx(void (*fn)(struct sk_buff *skb))
++int zx279131_pon_register_tx(zx279131_pon_tx_fn fn)
 +{
-+	WRITE_ONCE(zx131_tx_data_cb, fn);
-+	pr_info("zx131: register tx cb %ps\n", fn);
++	mutex_lock(&zx131_cb_lock);
++	rcu_assign_pointer(zx131_tx_data_cb, fn);
++	mutex_unlock(&zx131_cb_lock);
++	synchronize_rcu();
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(zx279131_pon_register_tx);
@@ -2787,12 +2795,15 @@ and binds PON RX directly through zx279131_pon.h.
 +static netdev_tx_t zx131_ndo_start_xmit(struct sk_buff *skb,
 +					struct net_device *ndev)
 +{
-+	zx279131_pon_tx_fn fn = READ_ONCE(zx131_tx_data_cb);
++	zx279131_pon_tx_fn fn;
 +
++	rcu_read_lock();
++	fn = rcu_dereference(zx131_tx_data_cb);
 +	if (fn)
 +		fn(skb);
 +	else
 +		dev_kfree_skb_any(skb);
++	rcu_read_unlock();
 +	return NETDEV_TX_OK;
 +}
 +
@@ -2804,10 +2815,13 @@ and binds PON RX directly through zx279131_pon.h.
 +	static int dbg_cnt;
 +
 +	if (qidx == 15) {
-+		zx279131_pon_omci_rx_fn omci = READ_ONCE(zx131_omci_rx_cb);
++		zx279131_pon_omci_rx_fn omci;
 +
++		rcu_read_lock();
++		omci = rcu_dereference(zx131_omci_rx_cb);
 +		if (omci)
 +			omci(data, len, w0, w1, w3);
++		rcu_read_unlock();
 +		return;
 +	}
 +	if (!pon || !pon->ndev)
@@ -3124,7 +3138,8 @@ and binds PON RX directly through zx279131_pon.h.
 +	debugfs_remove_recursive(pon->dbgdir);
 +	device_remove_group(&ndev->dev, &zx131_xpon_group);
 +	zx279131_eth_register_pon_rx(NULL, NULL);
-+	WRITE_ONCE(zx131_tx_data_cb, NULL);
++	zx279131_pon_register_tx(NULL);
++	zx279131_pon_register_omci_rx(NULL);
 +	unregister_netdev(ndev);
 +	free_netdev(ndev);
 +	g_pon = NULL;

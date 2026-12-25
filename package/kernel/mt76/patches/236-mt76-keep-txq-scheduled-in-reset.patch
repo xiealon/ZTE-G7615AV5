@@ -16,13 +16,13 @@ behind it. The worker is stopped for most of that time anyway.
 A full reset is not covered: it takes the stations out of dev->wcid, and the
 worker drops the TXQ of a missing wcid too.
 
-Found by reading the code. Not run on a device.
+Found by reading the code.
 
 Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/tx.c
 +++ b/tx.c
-@@ -649,8 +649,18 @@ mt76_txq_schedule_list(struct mt76_phy *
+@@ -694,8 +694,18 @@ mt76_txq_schedule_list(struct mt76_phy *
  			continue;
  
  		tx_phy = mt76_dev_phy(dev, wcid->phy_idx);

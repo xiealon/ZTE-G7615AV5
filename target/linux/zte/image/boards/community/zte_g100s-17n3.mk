@@ -42,6 +42,7 @@ define Device/zte_g100s-17n3
 	zte-fttrd \
 	luci-app-zte-fttr \
 	zmesh-agent \
+	zmesh-backhaul \
 	zmeshd \
 	zmesh-ctl \
 	luci-app-zmesh
@@ -52,11 +53,11 @@ TARGET_DEVICES += zte_g100s-17n3
 # RAM transit / recovery initramfs (no flash image). Same board and layout,
 # but the migrate DTS drops the "linux,ubi" compatible so a stock or damaged
 # ubi area is never attached automatically, and disables WOE (no 64 MiB WOE
-# DDR reservation). Small package set: no PON, laser, Wi-Fi, LuCI, multicast
-# (zte-mcast-offload comes with ZTE_ONU_COMMON_PACKAGES, which the := below
-# replaces) or tunnel/crypto packages. The CI gate checks it as role
-# "transit". Needs CONFIG_TARGET_ROOTFS_INITRAMFS (separate xz initrd FIT,
-# see image/Config.in).
+# DDR reservation). Small package set: no PON, laser, Wi-Fi, LuCI or
+# tunnel/crypto packages (the := below replaces ZTE_ONU_COMMON_PACKAGES).
+# The CI gate checks it as role "transit". Needs
+# CONFIG_TARGET_ROOTFS_INITRAMFS (separate xz initrd FIT, see
+# image/Config.in).
 #  - HARD LIMIT: the initramfs .itb must be <= 0xf00000 bytes. U-Boot loads it
 #    with "nand read 0x88000000 <slot> 0xf00000" (zttl stage-1 env and the
 #    final env alike); the build scripts fail above that.

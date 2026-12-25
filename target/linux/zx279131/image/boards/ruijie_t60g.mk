@@ -11,6 +11,7 @@ define Device/ruijie_t60g
   DEVICE_VENDOR := Ruijie
   DEVICE_MODEL := T60G
   DEVICE_DTS := zx279131-ruijie-t60g
+  DEVICE_PACKAGES += kmod-zx279131-omci1
   SUPPORTED_DEVICES += ruijie,t60g
   KERNEL := kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
   IMAGES := sysupgrade.bin

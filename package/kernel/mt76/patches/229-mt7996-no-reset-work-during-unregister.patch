@@ -1,4 +1,4 @@
-From: ZWRT-Mod <dev@zwrt.local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt76: mt7996: do not queue reset or dump work during unregister
 
 mt7996_unregister_device() cancels dump_work and reset_work once, at its start.
@@ -13,11 +13,10 @@ unload fail at once. The next probe resets the chip.
 
 Not run on a device.
 
-Signed-off-by: ZWRT-Mod <dev@zwrt.local>
----
+
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1829,9 +1829,10 @@ error:
+@@ -1827,9 +1827,10 @@ error:
  
  void mt7996_unregister_device(struct mt7996_dev *dev)
  {

@@ -364,9 +364,9 @@ return view.extend({
 			var rows = clients.map(function(c) {
 				var sig = (c.signal !== null && c.signal !== undefined) ? (c.signal + ' dBm') : '-';
 				var spd = api.formatSpeedShort(c.port_speed_mbps || c.tx_mbps || c.rx_mbps);
-				var upM = Number(c.rx_mbps || 0) || Number(c.tx_mbps || 0);
-				var downM = Number(c.tx_mbps || 0) || Number(c.rx_mbps || 0);
-				var wifiRate = (upM || downM) ? ('↑ ' + upM + ' / ↓ ' + downM + ' Mbps') : _('IEEE 1905.1 Report');
+				var upM = Number(c.rx_mbps || 0) || '-';
+				var downM = Number(c.tx_mbps || 0) || '-';
+				var wifiRate = (upM !== '-' || downM !== '-') ? ('↑ ' + upM + ' / ↓ ' + downM + ' Mbps') : _('IEEE 1905.1 Report');
 				var rate = (c.conn_type === 'wired') ?
 					(spd ? ((_('Wired Direct') + ' ') + spd) : _('Wired Access')) :
 					((c.conn_type === 'lan') ?
@@ -416,7 +416,7 @@ return view.extend({
 			]));
 
 		var isTpStockRe = (node.role === 'agent' && node.proto === 'tplink-easymesh');
-		var isRemovable = (node.role === 'agent');
+		var isRemovable = (node.role === 'agent' && !node.is_fttr_onu);
 		var nodeUrl = (node.role === 'agent' && !isTpStockRe) ? api.formatHostUrl(node.ip, api.nodeWebPath(node)) : '';
 		var delBtn = isRemovable ? E('button', {
 			'type': 'button',
@@ -594,12 +594,12 @@ return view.extend({
 				var isWired = (c.conn_type === 'wired' || c.conn_type === 'lan');
 				var isGuestIot = (c.vap_role === 'guest' || c.vap_role === 'iot');
 				var is2g = (!isWired && c.band === '2.4G');
-				var is5gMlo = (!isWired && !is2g);
+				var is5gMlo = (!isWired && !is2g && !!c.band);
 				if (isWired)
 					cntWired++;
 				else if (is2g)
 					cnt2g++;
-				else
+				else if (is5gMlo)
 					cnt5g++;
 				if (isGuestIot)
 					cntGuestIot++;
@@ -655,9 +655,9 @@ return view.extend({
 			api.decorateOUI(hostCell, c.mac, false);
 			var sig = (c.signal !== null && c.signal !== undefined) ? (c.signal + ' dBm') : '-';
 			var spd = api.formatSpeedShort(c.port_speed_mbps || c.tx_mbps || c.rx_mbps);
-			var upM = Number(c.rx_mbps || 0) || Number(c.tx_mbps || 0);
-			var downM = Number(c.tx_mbps || 0) || Number(c.rx_mbps || 0);
-			var wifiRateTxt = (upM || downM) ? ('↑ ' + upM + ' / ↓ ' + downM + ' Mbps') : '-';
+			var upM = Number(c.rx_mbps || 0) || '-';
+			var downM = Number(c.tx_mbps || 0) || '-';
+			var wifiRateTxt = (upM !== '-' || downM !== '-') ? ('↑ ' + upM + ' / ↓ ' + downM + ' Mbps') : '-';
 			var rateTxt = (c.conn_type === 'wired') ?
 				(spd ? ((_('Wired Direct') + ' ') + spd) : _('Wired Direct')) :
 				((c.conn_type === 'lan') ?
@@ -738,7 +738,7 @@ return view.extend({
 			return n.online !== false && n.capabilities && n.capabilities.led;
 		});
 		var csum = d.client_summary || {};
-		var sum5gMlo = Number(csum.wifi_5g || 0) + Number(csum.wifi_mlo || 0);
+		var sum5gMlo = Number(csum.wifi_5g || 0) + Number(csum.wifi_6g || 0) + Number(csum.wifi_mlo || 0);
 		var sum2g = Number(csum.wifi_2g || 0);
 		var sumWired = Number(csum.wired || 0);
 		var unbindClick = function() {
@@ -820,7 +820,7 @@ return view.extend({
 		};
 
 		return E('div', { 'class': 'zmesh-root' }, [
-			(d.fttr_unbound && !d.fttr_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+			(d.fttr_unbound && !d.fttr_slave && !d.wired_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {}, _('Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role.')),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					E('button', {
@@ -828,6 +828,17 @@ return view.extend({
 						'class': 'zmesh-btn zmesh-btn-primary',
 						'click': rejoinClick
 					}, _('Resume Automatic Join'))
+				])
+			]) : '',
+
+			(d.wired_slave && !d.fttr_slave && !isAgent) ? E('div', { 'class': 'zmesh-banner' }, [
+				E('span', {}, _('This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device.')),
+				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'zmesh-btn zmesh-btn-danger',
+						'click': unbindClick
+					}, _('Unbind & Restore Standalone Router'))
 				])
 			]) : '',
 
@@ -842,7 +853,7 @@ return view.extend({
 				])
 			]) : '',
 
-			(!isEnabled && !d.fttr_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+			(!isEnabled && !d.fttr_slave && !d.wired_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {}, _('Mesh is currently disabled (background daemon stopped, using no system resources). To enable Mesh networking and wireless sync, go to Quick Setup, check “Enable Mesh”, and save.')),
 				E('a', { 'class': 'zmesh-btn zmesh-btn-primary', 'href': L.url('admin/network/zmesh/quick') }, _('Go to Enable Mesh'))
 			]) : '',
@@ -864,11 +875,11 @@ return view.extend({
 			(d.sched_mute_all || d.sched_mute_guest || d.sched_mute_led || d.guest_remaining_sec > 0) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {},
 					d.sched_mute_all ?
-						_('Scheduled Quiet Hours active: fronthaul Wi-Fi across the mesh is sleeping on schedule (802.11s/WDS/wired backhaul remains online and will auto-resume).') :
+						_('Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working.') :
 						(d.sched_mute_guest ?
-							_('Guest Wi-Fi Quiet Hours active: Guest Wi-Fi broadcasting is paused.') :
+							_('Guest Wi-Fi is off by schedule and comes back by itself.') :
 							(d.sched_mute_led ?
-								_('Scheduled Night LED Off active: LEDs on all capable mesh nodes are turned off on schedule.') :
+								_('LEDs are off by schedule and come back by themselves.') :
 								(_('Guest Wi-Fi timer active; auto-off in ~') + Math.ceil(d.guest_remaining_sec / 60) + (' ' + _('min.'))))))
 			]) : '',
 
@@ -876,7 +887,8 @@ return view.extend({
 				E('span', {}, [
 					isAgent ?
 						(_('This device is in Managed Agent mode; Wi-Fi and roaming policies are synced by controller (') + (d.controller_ip || 'L2-1905') + _('). Hold the physical WPS button for ≥8s or click the button on the right to unbind and restore 192.168.1.1.')) :
-						_('Mesh is not yet active on this device (silent by default to prevent accidental binding). For a primary gateway without a physical WPS button, click “Start as Controller & Pair”, then press the Mesh / WPS button on the vendor agent; to join as an agent, click “Join Controller as Agent”.') ]),
+						_('Mesh is not yet active on this device (silent by default to prevent accidental binding). For a primary gateway without a physical WPS button, click “Start as Controller & Pair”, then press the Mesh / WPS button on the vendor agent; to join as an agent, click “Join Controller as Agent”.')
+				]),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					isUncfg ? E('button', {
 						'type': 'button',
@@ -954,7 +966,7 @@ return view.extend({
 						E('div', { 'class': 'zmesh-stat-v' }, [
 							(d.smart_connect === false && d.ssid_5g && d.ssid_5g !== d.ssid) ?
 							((d.ssid || '-') + ' / ' + d.ssid_5g + (d.ssid_5gh ? (' / ' + d.ssid_5gh) : '')) :
-							((d.ssid || '-') + (d.mlo_enable ? ' · MLO' : '') + (d.iot_enabled ? ' + IoT' : '')) ])
+							((d.ssid || '-') + (d.iot_enabled ? ' + IoT' : '')) ])
 					]),
 					E('div', { 'class': 'zmesh-stat' }, [
 						E('div', { 'class': 'zmesh-stat-k' }, _('Online Nodes')),
@@ -964,7 +976,8 @@ return view.extend({
 						E('div', { 'class': 'zmesh-stat-k' }, _('Online Clients')),
 						E('div', { 'class': 'zmesh-stat-v' }, String(isEnabled ? (d.total_clients || 0) : 0) + (' ' + _('units'))),
 						(isEnabled && d.total_clients > 0) ? E('div', { 'class': 'zmesh-sub', 'style': 'font-size:11.5px;margin-top:2px;' },
-							'5G/MLO ' + sum5gMlo + ' · 2.4G ' + sum2g + (' ' + _('· Wired') + ' ') + sumWired) : ''
+							'5G/MLO ' + sum5gMlo + ' · 2.4G ' + sum2g +
+							(csum.wifi_unknown ? (' · Wi-Fi ' + csum.wifi_unknown) : '') + (' ' + _('· Wired') + ' ') + sumWired) : ''
 					])
 				])
 			]),

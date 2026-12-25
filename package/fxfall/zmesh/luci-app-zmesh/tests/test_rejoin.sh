@@ -37,10 +37,17 @@ run() {
 	{
 		echo "config zmesh 'global'"
 		while [ "$1" != "--" ]; do printf "\toption %s '%s'\n" "${1%%=*}" "${1#*=}"; shift; done
+		printf "\nconfig roompon 'roompon'\n\toption enabled '1'\n"
 	} > "$T/etc/config/zmesh"
 	shift
+	# WIRED=1: joined over a cable, wired-lan has changed the LAN
+	[ -z "${WIRED:-}" ] ||
+		printf "config interface 'lan'\n\toption proto 'dhcp'\n\toption mesh_wired '1'\n" > "$T/etc/config/network"
 	unshare -rm sh -c '
 		mount --bind "$1/etc" /etc || exit 90
+		if [ -n "${WIRED:-}" ]; then
+			mount -t tmpfs none /usr/sbin && : > /usr/sbin/zmesh-agent || exit 91
+		fi
 		cd "$1/stub" && shift
 		LD_LIBRARY_PATH="$UCODE_LIB" "$UCODE" "$@"
 	' sh "$T" "$HERE/test_rejoin.uc" "$T/stub/luci.zmesh" "$@" > "$T/out.$name" 2>&1 || true
@@ -210,6 +217,14 @@ want u2 '"wifi_default_names": false'
 run u3 enabled=0 role=agent onboard_state=bound -- unbind
 want u3 '"ok": false'
 want u3 '"wifi_default_names": false'
+
+# 13b. Mesh off, but the unit joined over a cable: unbound by zmesh-agent
+export WIRED=1
+run u4 enabled=0 role=agent onboard_state=unconfigured -- unbind
+unset WIRED
+want u4 '"ok": true'
+want u4 '"fttr_unbound": true'
+want u4 '"unbound_role": "agent"'
 
 # 14. Rejoin and quick setup never rename
 want r1 '"wifi_default_names": false'

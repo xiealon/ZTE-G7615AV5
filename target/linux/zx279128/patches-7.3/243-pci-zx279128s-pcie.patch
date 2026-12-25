@@ -2,7 +2,7 @@ Subject: [PATCH] PCI: dwc: add ZX279128S PCIe host controller driver
 
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279128s.c
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,248 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE zx279128s PCIe host controller
@@ -19,6 +19,7 @@ Subject: [PATCH] PCI: dwc: add ZX279128S PCIe host controller driver
 +#include <linux/clk.h>
 +#include <linux/delay.h>
 +#include <linux/err.h>
++#include <linux/gpio/consumer.h>
 +#include <linux/init.h>
 +#include <linux/io.h>
 +#include <linux/mutex.h>
@@ -42,6 +43,7 @@ Subject: [PATCH] PCI: dwc: add ZX279128S PCIe host controller driver
 +	void __iomem *ctrl;
 +	struct clk *clk;
 +	struct reset_control *rst;
++	struct gpio_desc *perst;
 +	struct phy *phy;
 +};
 +
@@ -100,13 +102,29 @@ Subject: [PATCH] PCI: dwc: add ZX279128S PCIe host controller driver
 +	if (ret)
 +		goto err_phy_exit;
 +
++	/*
++	 * Pulse the endpoint PERST# line (GPIO 53 on port 0 and GPIO 55 on
++	 * port 1 on the Z500) before training the link.  Without this the
++	 * MT7663 keeps its MCU/firmware state across a warm reboot and the
++	 * firmware patch semaphore stays busy.
++	 */
++	if (pcie->perst) {
++		gpiod_set_value_cansleep(pcie->perst, 1);
++		msleep(100);
++	}
++
 +	ret = reset_control_assert(pcie->rst);
 +	if (ret)
 +		goto err_phy_off;
-+	fsleep(50);
++	msleep(50);
 +	ret = reset_control_deassert(pcie->rst);
 +	if (ret)
 +		goto err_phy_off;
++
++	if (pcie->perst) {
++		gpiod_set_value_cansleep(pcie->perst, 0);
++		msleep(200);
++	}
 +
 +	mutex_unlock(&zx279128s_board_lock);
 +
@@ -210,7 +228,12 @@ Subject: [PATCH] PCI: dwc: add ZX279128S PCIe host controller driver
 +		return dev_err_probe(dev, PTR_ERR(pcie->phy),
 +				     "failed to get pcie phy\n");
 +
-+	dev_info(dev, "Z500 PCIe host entering PHY initialization\n");
++	pcie->perst = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(pcie->perst))
++		return dev_err_probe(dev, PTR_ERR(pcie->perst),
++				     "failed to get pcie reset gpio\n");
++
++	dev_dbg(dev, "entering PHY initialization\n");
 +	return dw_pcie_host_init(&pcie->pci.pp);
 +}
 +

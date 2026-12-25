@@ -1,0 +1,1131 @@
+From 10a6dfd5c52bb0664d2e780df39e7f4b2921a945 Mon Sep 17 00:00:00 2001
+From: vhu231 <bocchi@ukr.net>
+Date: Fri, 25 Dec 2026 06:06:59 +0800
+Subject: [PATCH 8/8] zte-pon-tools: host tests for OMCI MEs, VLAN rules, OAM
+ and calibration
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ package/zte/zte-pon-tools/tests/omci_host.h   | 116 +++++
+ package/zte/zte-pon-tools/tests/run_tests.sh  |  22 +
+ .../zte/zte-pon-tools/tests/test_calib_file.c |  92 ++++
+ .../zte/zte-pon-tools/tests/test_epon_oam.c   | 151 ++++++
+ .../zte/zte-pon-tools/tests/test_omci_flow.c  | 467 ++++++++++++++++++
+ .../zte/zte-pon-tools/tests/test_omci_mib.c   | 211 ++++++++
+ 6 files changed, 1059 insertions(+)
+ create mode 100644 package/zte/zte-pon-tools/tests/omci_host.h
+ create mode 100644 package/zte/zte-pon-tools/tests/test_calib_file.c
+ create mode 100644 package/zte/zte-pon-tools/tests/test_epon_oam.c
+ create mode 100644 package/zte/zte-pon-tools/tests/test_omci_flow.c
+ create mode 100644 package/zte/zte-pon-tools/tests/test_omci_mib.c
+
+diff --git a/package/zte/zte-pon-tools/tests/omci_host.h b/package/zte/zte-pon-tools/tests/omci_host.h
+new file mode 100644
+index 0000000000..99e08ea59b
+--- /dev/null
++++ b/package/zte/zte-pon-tools/tests/omci_host.h
+@@ -0,0 +1,116 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Helpers of the OMCI host tests: captured log, baseline requests */
++#ifndef OMCI_HOST_H
++#define OMCI_HOST_H
++
++#include <assert.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "../src/zte_pond.h"
++
++static char h_log[16384];
++static uint16_t h_tci = 0x20U;
++
++static void h_vlog(const char *fmt, va_list ap)
++{
++	size_t n = strlen(h_log);
++
++	vsnprintf(&h_log[n], sizeof(h_log) - n, fmt, ap);
++	n = strlen(h_log);
++	snprintf(&h_log[n], sizeof(h_log) - n, "\n");
++}
++
++void zte_pond_log_event(struct zte_pond_ctx *ctx, const char *type,
++			const char *fmt, ...)
++{
++	va_list ap;
++
++	(void)ctx;
++	(void)type;
++	va_start(ap, fmt);
++	h_vlog(fmt, ap);
++	va_end(ap);
++}
++
++void zte_pond_log_event_prio(struct zte_pond_ctx *ctx, int prio,
++			     const char *type, const char *fmt, ...)
++{
++	va_list ap;
++
++	(void)ctx;
++	(void)prio;
++	(void)type;
++	va_start(ap, fmt);
++	h_vlog(fmt, ap);
++	va_end(ap);
++}
++
++/* How often @s is in the log */
++static inline unsigned int h_logged(const char *s)
++{
++	unsigned int n = 0;
++
++	for (const char *p = h_log; (p = strstr(p, s)); p++)
++		n++;
++	return n;
++}
++
++/* Baseline request with the current h_tci; result byte, reply in tx */
++static inline uint8_t h_send(struct zte_pond_ctx *ctx, uint8_t action,
++			     uint16_t me, uint16_t inst, const void *c,
++			     size_t len, uint8_t *tx)
++{
++	uint8_t rx[48] = { 0 };
++	size_t n = 0;
++
++	rx[0] = (uint8_t)(h_tci >> 8);
++	rx[1] = (uint8_t)h_tci;
++	rx[2] = 0x40U | action;
++	rx[3] = 0x0aU;
++	rx[4] = (uint8_t)(me >> 8);
++	rx[5] = (uint8_t)me;
++	rx[6] = (uint8_t)(inst >> 8);
++	rx[7] = (uint8_t)inst;
++	assert(len <= 32U);
++	memcpy(&rx[8], c, len);
++	rx[43] = 0x28;
++	memset(tx, 0, ZTE_PON_OMCI_MAX_PDU);
++	assert(zte_omci_handle_pdu(ctx, rx, sizeof(rx), tx,
++				   ZTE_PON_OMCI_MAX_PDU, &n) == 0 && n == 44U);
++	assert(tx[0] == rx[0] && tx[1] == rx[1] && tx[2] == (0x20U | action));
++	return tx[8];
++}
++
++/* The same as a new request */
++static inline uint8_t h_req(struct zte_pond_ctx *ctx, uint8_t action,
++			    uint16_t me, uint16_t inst, const void *c,
++			    size_t len, uint8_t *tx)
++{
++	h_tci++;
++	return h_send(ctx, action, me, inst, c, len, tx);
++}
++
++static inline struct zte_pond_ctx *h_new(uint8_t mode)
++{
++	struct zte_pond_ctx *ctx = calloc(1, sizeof(*ctx));
++
++	assert(ctx);
++	ctx->pon_fd = -1;
++	ctx->auth_status = -1;
++	ctx->cfg.enabled = true;
++	ctx->cfg.pon_mode = mode;
++	ctx->cfg.i2c_bus = -1;
++	snprintf(ctx->cfg.netdev, sizeof(ctx->cfg.netdev), "pon");
++	snprintf(ctx->cfg.loid, sizeof(ctx->cfg.loid), "loidtext");
++	snprintf(ctx->cfg.loid_passwd, sizeof(ctx->cfg.loid_passwd), "loidpass");
++	ctx->channel_available = true;
++	ctx->last_onu_state = 5U;
++	zte_omci_mib_reset(ctx);
++	h_log[0] = '\0';
++	return ctx;
++}
++
++#endif
+diff --git a/package/zte/zte-pon-tools/tests/run_tests.sh b/package/zte/zte-pon-tools/tests/run_tests.sh
+index 74654037ab..f3d67e7fdf 100644
+--- a/package/zte/zte-pon-tools/tests/run_tests.sh
++++ b/package/zte/zte-pon-tools/tests/run_tests.sh
+@@ -5,6 +5,7 @@ set -eu
+ 
+ here="$(cd "$(dirname "$0")" && pwd)"
+ src="$here/../src"
++core="$here/../../zte-core/src"
+ CC="${1:-${CC:-cc}}"
+ tmp="$(mktemp -d)"
+ trap 'rm -rf "$tmp"' EXIT INT TERM
+@@ -49,6 +50,27 @@ awk '/^--- / { on = 0 }
+ 	"$src/omci_flow.c" -lm
+ "$tmp/test_mgmt_vlan"
+ 
++for t in mib flow; do
++	"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
++		-I"$tmp/include" -I"$src" -o "$tmp/test_omci_$t" \
++		"$here/test_omci_$t.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
++		"$src/omci_flow.c" -lm
++	"$tmp/test_omci_$t"
++done
++
++"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
++	-I"$tmp/include" -I"$src" -o "$tmp/test_epon_oam" \
++	"$here/test_epon_oam.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
++	"$src/omci_flow.c" "$src/epon_oam.c" -lm
++"$tmp/test_epon_oam"
++
++"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
++	-U_DEFAULT_SOURCE -I"$tmp/include" -I"$src" -I"$core" \
++	-ffunction-sections -Wl,--gc-sections -o "$tmp/test_calib_file" \
++	"$here/test_calib_file.c" "$src/pon_calib_bin.c" \
++	"$src/pon_calib_jffs2.c" "$src/uci_cfg.c" "$core/zte_core_common.c" -lz -lm
++"$tmp/test_calib_file"
++
+ "$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
+ 	-Wl,--wrap=ioctl \
+ 	-DZTE_PON_FTTR_STATE_PATH="\"$tmp/zte-pon-fttr.state\"" \
+diff --git a/package/zte/zte-pon-tools/tests/test_calib_file.c b/package/zte/zte-pon-tools/tests/test_calib_file.c
+new file mode 100644
+index 0000000000..fefd8f5fa8
+--- /dev/null
++++ b/package/zte/zte-pon-tools/tests/test_calib_file.c
+@@ -0,0 +1,92 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Host test: which calibration file zte-pon-calibrate takes for a PON mode.
++ * Built by run_tests.sh.
++ */
++#define ZTE_CORE_MULTICALL	/* no main() */
++#include "../src/pon_calibrate.c"
++
++#include <assert.h>
++
++static char dir[64] = "/tmp/zte-calib-XXXXXX";
++
++static void put(const char *name)
++{
++	char path[128];
++	FILE *fp;
++
++	snprintf(path, sizeof(path), "%s/%s", dir, name);
++	fp = fopen(path, "w");
++	assert(fp);
++	for (unsigned int i = 0; i < 1028U; i++)
++		fputc(0x5a, fp);
++	fclose(fp);
++}
++
++static void drop(const char *name)
++{
++	char path[128];
++
++	snprintf(path, sizeof(path), "%s/%s", dir, name);
++	assert(unlink(path) == 0);
++}
++
++static void want(bool epon, bool sym, const char *name)
++{
++	struct calib_mount m = { 0 };
++	struct calib_target tgt;
++	bool found;
++
++	memset(&tgt, 0, sizeof(tgt));
++	snprintf(m.dir, sizeof(m.dir), "%s", dir);
++	found = find_bin_in_mounts(&m, 1U, epon, sym, BIN_CHIP_ANY, &tgt);
++	assert(found == (name != NULL));
++	if (name)
++		assert(!strcmp(strrchr(tgt.src_path, '/') + 1, name));
++}
++
++int main(void)
++{
++	assert(mkdtemp(dir));
++	want(false, true, NULL);
++
++	/* Only one kind on the unit: used in every mode, as before */
++	put("bob_GN28L96_gpon.bin");
++	want(false, false, "bob_GN28L96_gpon.bin");
++	want(false, true, "bob_GN28L96_gpon.bin");
++	want(true, true, "bob_GN28L96_gpon.bin");
++	drop("bob_GN28L96_gpon.bin");
++	put("bob_GN28L96_gpons.bin");
++	want(false, false, "bob_GN28L96_gpons.bin");
++	want(false, true, "bob_GN28L96_gpons.bin");
++
++	/* Both: by mode */
++	put("bob_GN28L96_gpon.bin");
++	want(false, false, "bob_GN28L96_gpon.bin");
++	want(false, true, "bob_GN28L96_gpons.bin");
++	put("bob_GN28L96_epon.bin");
++	want(true, true, "bob_GN28L96_epon.bin");
++	put("bob_GN28L96_epons.bin");
++	want(true, false, "bob_GN28L96_epon.bin");
++	want(true, true, "bob_GN28L96_epons.bin");
++	drop("bob_GN28L96_epons.bin");
++	drop("bob_GN28L96_epon.bin");
++	drop("bob_GN28L96_gpons.bin");
++	drop("bob_GN28L96_gpon.bin");
++
++	/* Names that only the directory scan finds */
++	put("unit_7_gpons.bin");
++	want(false, false, "unit_7_gpons.bin");
++	put("unit_7_gpon.bin");
++	want(false, false, "unit_7_gpon.bin");
++	want(false, true, "unit_7_gpons.bin");
++	drop("unit_7_gpons.bin");
++	want(false, true, "unit_7_gpon.bin");
++	drop("unit_7_gpon.bin");
++	put("other.bin");
++	want(false, true, "other.bin");
++	drop("other.bin");
++	assert(rmdir(dir) == 0);
++	puts("calibration file: ok");
++	return 0;
++}
+diff --git a/package/zte/zte-pon-tools/tests/test_epon_oam.c b/package/zte/zte-pon-tools/tests/test_epon_oam.c
+new file mode 100644
+index 0000000000..7626cb1a0c
+--- /dev/null
++++ b/package/zte/zte-pon-tools/tests/test_epon_oam.c
+@@ -0,0 +1,151 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Host test of the CTC OAM answers: vendor OUI, unknown leaves, the 128 byte
++ * container and the short model. Built by run_tests.sh.
++ */
++#include <unistd.h>
++
++#include "omci_host.h"
++
++static int k_out;	/* what zte-pond writes to the PON port */
++
++/* Send @p, return the length of the answer (0 = none) in @r */
++static size_t oam(struct zte_pond_ctx *ctx, const uint8_t *p, size_t len,
++		  uint8_t *r, size_t cap)
++{
++	uint8_t f[1500] = { 0x01, 0x80, 0xc2, 0x00, 0x00, 0x02,
++			    0x02, 0x00, 0x00, 0x00, 0x00, 0x01,
++			    0x88, 0x09, 0x03, 0x00, 0x50, 0xfe };
++	uint64_t sent = ctx->tx_messages;
++	ssize_t n;
++
++	assert(18U + len <= sizeof(f));
++	memcpy(&f[18], p, len);
++	len += 18U;
++	memset(r, 0, cap);
++	zte_oam_process_frame(ctx, f, len < 64U ? 64U : len);
++	if (ctx->tx_messages == sent)
++		return 0;
++	n = read(k_out, r, cap);
++	assert(n >= 64);
++	return (size_t)n;
++}
++
++int main(void)
++{
++	struct zte_pond_ctx *ctx = h_new(ZTE_PON_MODE_EPON);
++	/* Port VLAN, trunk, then holdover in the same message */
++	uint8_t set[4 + 6 + 4 + 128 + 4 + 8 + 1] = {
++		0x11, 0x11, 0x11, 0x03, 0x37, 0x00, 0x01, 0x04, 0x01, 0x00,
++	};
++	uint8_t p[32] = { 0x11, 0x11, 0x11, 0x01, 0xc7, 0x00, 0x0f, 0xc7, 0x77,
++			  0x77 };
++	uint8_t r[1500];
++	int fds[2];
++
++	assert(pipe(fds) == 0);
++	k_out = fds[0];
++	ctx->oam_fd = -1;
++	ctx->pon_fd = fds[1];
++
++	/* Protection times of the stock firmware; an unknown leaf */
++	assert(oam(ctx, p, sizeof(p), r, sizeof(r)));
++	assert(!memcmp(&r[18], "\x11\x11\x11\x02\xc7\x00\x0f\x04\x00\x02\x00\x37"
++			       "\xc7\x77\x77\x87\x00", 17));
++
++	/* ZTE's own OUI: not a CTC message. A configured OUI counts too */
++	memcpy(p, "\x00\x0f\x3e", 3);
++	assert(oam(ctx, p, sizeof(p), r, sizeof(r)) == 0U);
++	memcpy(ctx->cfg.ctc_oui, "\x22\x22\x22", 3);
++	memcpy(p, "\x22\x22\x22", 3);
++	assert(oam(ctx, p, sizeof(p), r, sizeof(r)));
++	memcpy(p, "\x11\x11\x11", 3);
++	assert(oam(ctx, p, sizeof(p), r, sizeof(r)));
++
++	for (unsigned int i = 0; i < 2U; i++) {
++		size_t o = 4U, body;
++		uint8_t get[16] = { 0x11, 0x11, 0x11, 0x01, 0xc7, 0x00, 0x21,
++				    0xc7, 0x00, 0x08 };
++
++		zte_oam_reset_state(ctx);
++		set[o++] = 0xc7;
++		set[o++] = 0x00;
++		set[o++] = 0x21;
++		set[o++] = i ? 0x80 : 0x00;
++		body = o;
++		memset(&set[body], 0, 128U);
++		set[body] = 4U;		/* trunk, 30 VLANs */
++		for (unsigned int v = 0; v < 30U; v++) {
++			set[body + 5U + 4U * v] = 0x81;
++			set[body + 7U + 4U * v] = 1U;
++			set[body + 8U + 4U * v] = (uint8_t)v;
++		}
++		o += 128U;
++		memcpy(&set[o], "\xc7\x00\x08\x08\0\0\0\x02\0\0\0\x64\0", 13);
++		assert(oam(ctx, set, o + 13U, r, sizeof(r)));
++		assert(!memcmp(&r[21], "\x04\xc7\x00\x21\x80\xc7\x00\x08\x80\x00", 10));
++		assert(ctx->flow_count == 30U && ctx->flows[29].uni_vid == 256U + 29U);
++		/* Read back with width 0 */
++		assert(oam(ctx, get, sizeof(get), r, sizeof(r)));
++		assert(!memcmp(&r[22], "\xc7\x00\x21\x00", 4) &&
++		       !memcmp(&r[26], &set[body], 128U));
++		assert(!memcmp(&r[154], "\xc7\x00\x08\x08\0\0\0\x02", 8));
++	}
++
++	/* Width 0 with nothing behind it stays empty */
++	assert(oam(ctx, (const uint8_t *)"\x11\x11\x11\x03\xc7\x00\x21\x00\x00",
++		   9U, r, sizeof(r)));
++	assert(!memcmp(&r[22], "\xc7\x00\x21\x86", 4));
++
++	/* More VLANs than there are flows */
++	for (unsigned int v = 0; v < 5U; v++) {
++		uint8_t one[] = { 0x11, 0x11, 0x11, 0x03, 0xc7, 0x00, 0x21, 0x05,
++				  0x01, 0x81, 0x00, 0x02, (uint8_t)v, 0x00 };
++
++		assert(oam(ctx, one, sizeof(one), r, sizeof(r)) && r[25] == 0x80U);
++	}
++	assert(ctx->flow_count == 32U && h_logged("more than 32 VLAN rules") == 1U);
++	free(ctx);
++
++	/* Short model: the stock one of this unit unless something is set */
++	{
++		static const struct {
++			const char *model, *eq, *onu, *want;
++		} t[] = {
++			{ "ZXEN G100P-17N3", "", "", "17N3" },
++			{ "ZXEN G100P-17N6", "", "", "17N6" },
++			{ "G100P-M7", "", "", "10M7" },
++			{ "G100-01", "", "", "G100" },
++			{ "G100S-17N3", "", "", "S7N3" },
++			{ "G100S-17N6", "", "", "S7N6" },
++			{ "ZXHN G7615AV5", "", "", "7615" },
++			{ "F450", "", "", "F450" },
++			{ "ZXHN G7615AV5", "G7615AV5", "", "7615" },
++			{ "ZXHN G7615AV5", "TEWA-769E", "", "" },
++			{ "ZXHN G7615AV5", "", "769E", "769E" },
++			{ "", "", "", "" },
++		};
++		char path[] = "/tmp/zte-cfg-XXXXXX";
++		int fd = mkstemp(path);
++
++		assert(fd >= 0);
++		close(fd);
++		for (unsigned int i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
++			struct zte_factory_info fac = { 0 };
++			struct zte_uci_cfg cfg;
++			FILE *fp = fopen(path, "w");
++
++			assert(fp);
++			fprintf(fp, "config pon 'main'\n\toption mode 'epon'\n"
++				    "\toption equipment_id '%s'\n\toption onu_model '%s'\n",
++				t[i].eq, t[i].onu);
++			fclose(fp);
++			snprintf(fac.model, sizeof(fac.model), "%s", t[i].model);
++			(void)zte_load_uci_cfg(path, "/nonexistent", &fac, &cfg);
++			assert(!strcmp(cfg.onu_model, t[i].want));
++		}
++		unlink(path);
++	}
++	puts("epon oam: ok");
++	return 0;
++}
+diff --git a/package/zte/zte-pon-tools/tests/test_omci_flow.c b/package/zte/zte-pon-tools/tests/test_omci_flow.c
+new file mode 100644
+index 0000000000..0f8dd76741
+--- /dev/null
++++ b/package/zte/zte-pon-tools/tests/test_omci_flow.c
+@@ -0,0 +1,467 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Host test of the VLAN rules of the OLT: ME 78, the log about ME 171 rows we
++ * cannot follow, the multicast VLAN of a service package and the P-bit of
++ * untagged frames. Built by run_tests.sh.
++ */
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "omci_host.h"
++
++#define UNTAG	ZTE_PON_VLAN_UNTAGGED
++#define UNSPEC	ZTE_PON_VLAN_UNSPEC
++
++static uint8_t tx[ZTE_PON_OMCI_MAX_PDU + 16];
++
++static void create(struct zte_pond_ctx *ctx, uint16_t me, uint16_t inst,
++		   const void *c, size_t len)
++{
++	assert(h_req(ctx, 4U, me, inst, c, len, tx) == 0U);
++}
++
++static void set(struct zte_pond_ctx *ctx, uint16_t me, uint16_t inst,
++		const void *c, size_t len)
++{
++	assert(h_req(ctx, 8U, me, inst, c, len, tx) == 0U);
++}
++
++/*
++ * Two GEM ports on one mapper: @mask0 = P-bits of GEM 1025, the others go to
++ * GEM 1026. Bridge 1 joins the mapper (port 0x0101) and LAN port 1 (0x2101).
++ */
++static struct zte_pond_ctx *service(uint8_t mask0, uint8_t option, uint8_t pbit)
++{
++	struct zte_pond_ctx *ctx = h_new(ZTE_PON_MODE_GPON);
++	uint8_t map[21] = { 0, 0 };
++
++	set(ctx, 262U, 0x8001U, "\x80\x00\x04\x00", 4U);
++	set(ctx, 262U, 0x8002U, "\x80\x00\x04\x01", 4U);
++	create(ctx, 268U, 1U, "\x04\x01\x80\x01\x03", 5U);
++	create(ctx, 268U, 2U, "\x04\x02\x80\x02\x03", 5U);
++	create(ctx, 266U, 1U, "\x00\x01\x05\x00\x01", 5U);
++	create(ctx, 266U, 2U, "\x00\x02\x05\x00\x01", 5U);
++	for (unsigned int i = 0; i < 8U; i++)
++		map[3U + 2U * i] = (mask0 >> i & 1U) ? 1U : 2U;
++	map[18] = option;
++	map[19] = pbit;
++	create(ctx, 130U, 1U, map, sizeof(map));
++	create(ctx, 47U, 0x0101U, "\x00\x01\x01\x03\x00\x01", 6U);
++	create(ctx, 47U, 0x2101U, "\x00\x01\x02\x01\x01\x01", 6U);
++	return ctx;
++}
++
++static const struct zte_pon_flow *flow(const struct zte_pond_ctx *ctx,
++				       uint16_t gem, uint16_t uni, uint16_t ani,
++				       uint8_t act)
++{
++	for (uint32_t i = 0; i < ctx->flow_count; i++) {
++		const struct zte_pon_flow *f = &ctx->flows[i];
++
++		if (f->gem_id == gem && f->uni_vid == uni && f->ani_vid == ani &&
++		    f->vlan_act == act)
++			return f;
++	}
++	return NULL;
++}
++
++/* ME 84 on the mapper's bridge port: one VLAN and a forward operation */
++static void filter(struct zte_pond_ctx *ctx, uint16_t vid, uint8_t op)
++{
++	uint8_t c[26] = { (uint8_t)(vid >> 8), (uint8_t)vid };
++
++	c[24] = op;
++	c[25] = 1U;
++	create(ctx, 84U, 0x0101U, c, sizeof(c));
++}
++
++static void test_me78(const char *netdir)
++{
++	/* add VLAN 100 P-bit 5 upstream, remove it downstream, PPTP 0x0101 */
++	uint8_t c[7] = { 1, 0xa0, 0x64, 1, 10, 0x01, 0x01 };
++	struct zte_pond_ctx *ctx = service(0x0fU, 0U, 0U);
++	struct zte_pon_flow before[ZTE_PON_MAX_FLOWS];
++	const struct zte_pon_flow *f;
++	uint32_t n;
++
++	zte_omci_resolve_flows(ctx);
++	n = ctx->flow_count;
++	assert(n == 2U && flow(ctx, 1025U, UNSPEC, UNSPEC, ZTE_PON_VLAN_PASS));
++	memcpy(before, ctx->flows, sizeof(before));
++
++	ctx->datapath_dirty = false;
++	create(ctx, 78U, 0x0101U, c, sizeof(c));
++	assert(ctx->datapath_dirty);
++	/* A second LAN port of the bridge with the same rule */
++	create(ctx, 47U, 0x2102U, "\x00\x01\x03\x01\x01\x02", 6U);
++	c[6] = 2U;
++	create(ctx, 78U, 0x0102U, c, sizeof(c));
++	c[6] = 1U;
++	h_log[0] = '\0';
++	zte_omci_resolve_flows(ctx);
++	assert(!h_logged("skipped"));
++	/* What was there stays, one rule is added, on the GEM port of P-bit 5 */
++	assert(ctx->flow_count == n + 1U);
++	assert(!memcmp(before, ctx->flows, n * sizeof(before[0])));
++	f = flow(ctx, 1026U, UNTAG, 100U, ZTE_PON_VLAN_PUSH_ANI);
++	assert(f && f->pbit_mask == 0x20U && !f->multicast);
++	assert(ctx->active_gem_id == 1025U);
++
++	/* pon.100 set by hand: as before */
++	{
++		char dir[256];
++
++		snprintf(dir, sizeof(dir), "%s/pon.100", netdir);
++		assert(mkdir(dir, 0755) == 0);
++		zte_omci_resolve_flows(ctx);
++		assert(ctx->flow_count == n && !h_logged("skipped"));
++		assert(rmdir(dir) == 0);
++	}
++
++	/* The same with another name */
++	{
++		static const char *const line[] = {
++			"iptv           | 100  | pon\n", "iptv           | 101  | pon\n",
++			"iptv           | 100  | lan1\n",
++		};
++		char file[256];
++
++		snprintf(file, sizeof(file), "%s/config", netdir);
++		assert(setenv("ZTE_PON_VLAN_CONFIG", file, 1) == 0);
++		for (unsigned int i = 0; i < 3U; i++) {
++			uint32_t h = zte_pon_scan_subif_hash("pon");
++			FILE *fp = fopen(file, "w");
++
++			assert(fp);
++			fprintf(fp, "VLAN Dev name\t | VLAN ID\nName-Type: X\n%s",
++				line[i]);
++			fclose(fp);
++			zte_omci_resolve_flows(ctx);
++			assert(ctx->flow_count == n + (i ? 1U : 0U));
++			assert(!h_logged("skipped"));
++			/* Noticed while running */
++			assert((h != zte_pon_scan_subif_hash("pon")) == (i < 2U));
++			assert(unlink(file) == 0);
++		}
++	}
++
++	/* A bridge may pass on frames that have the tag already */
++	{
++		uint32_t h = zte_pon_scan_subif_hash("pon");
++		char dir[256];
++
++		snprintf(dir, sizeof(dir), "%s/pon", netdir);
++		assert(mkdir(dir, 0755) == 0);
++		snprintf(dir, sizeof(dir), "%s/pon/brport", netdir);
++		assert(mkdir(dir, 0755) == 0);
++		zte_omci_resolve_flows(ctx);
++		assert(ctx->flow_count == n && h_logged("in a bridge") == 2U);
++		assert(h != zte_pon_scan_subif_hash("pon"));
++		assert(rmdir(dir) == 0);
++		*strrchr(dir, '/') = '\0';
++		assert(rmdir(dir) == 0);
++		zte_omci_resolve_flows(ctx);
++		assert(ctx->flow_count == n + 1U);
++	}
++
++	/* Rules in ME 171 win */
++	create(ctx, 171U, 1U, "\x02\x01\x01", 3U);
++	set(ctx, 171U, 1U, "\x04\x00\xf8\x00\x00\x00\xf8\x00\x00\x00"
++			   "\x00\x0f\x00\x00\x00\x00\x06\x40", 18U);
++	zte_omci_resolve_flows(ctx);
++	assert(!flow(ctx, 1026U, UNTAG, 100U, ZTE_PON_VLAN_PUSH_ANI));
++	assert(flow(ctx, 1025U, UNTAG, 200U, ZTE_PON_VLAN_PUSH_ANI));
++	assert(h_logged("ME 171) ") == 0U && h_logged("sent rules in ME 171") >= 1U);
++	free(ctx);
++
++	/* Everything else is only logged, once */
++	for (unsigned int i = 0; i < 5U; i++) {
++		uint8_t d[7];
++
++		memcpy(d, c, sizeof(d));
++		ctx = service(0xffU, 0U, 0U);
++		if (i == 0U)
++			d[0] = 2U;
++		else if (i == 1U)
++			d[3] = 0U;
++		else if (i == 2U)
++			d[4] = 1U;	/* IP host */
++		else if (i == 3U)
++			filter(ctx, 300U, 0x10U);
++		else
++			filter(ctx, 100U, 0x0fU);	/* untagged pass */
++		zte_omci_resolve_flows(ctx);
++		n = ctx->flow_count;
++		memcpy(before, ctx->flows, sizeof(before));
++		create(ctx, 78U, 1U, d, sizeof(d));
++		h_log[0] = '\0';
++		zte_omci_resolve_flows(ctx);
++		zte_omci_resolve_flows(ctx);
++		assert(ctx->flow_count == n && !memcmp(before, ctx->flows, n * sizeof(before[0])));
++		assert(h_logged("OLT VLAN rule skipped") == 1U);
++		free(ctx);
++	}
++
++	/* Type 0 has no pointer, the ID of the ME is the LAN port */
++	for (unsigned int i = 0; i < 3U; i++) {
++		static const struct {
++			uint16_t eid, ptr;
++			uint32_t added;
++		} t[] = { { 0x0101U, 0U, 1U }, { 0x0101U, 0x0909U, 1U },
++			  { 0x0909U, 0x0101U, 0U } };
++		uint8_t d[7] = { 1, 0x00, 0x64, 1, 0, (uint8_t)(t[i].ptr >> 8),
++				 (uint8_t)t[i].ptr };
++
++		ctx = service(0xffU, 0U, 0U);
++		create(ctx, 78U, t[i].eid, d, sizeof(d));
++		zte_omci_resolve_flows(ctx);
++		assert(ctx->flow_count == 1U + t[i].added);
++		assert(!t[i].added == !flow(ctx, 1025U, UNTAG, 100U,
++					    ZTE_PON_VLAN_PUSH_ANI));
++		assert(h_logged("no GEM port") == !t[i].added);
++		free(ctx);
++	}
++
++	/*
++	 * With a VEIP: rules for it and for a LAN port change nothing, those on
++	 * the PON side count
++	 */
++	for (unsigned int i = 0; i < 6U; i++) {
++		static const struct {
++			uint8_t type;
++			uint16_t ptr;
++			const char *why;
++		} t[] = {
++			{ 11, 0x0601U, "it is for the VEIP" },
++			{ 3, 0x2601U, "it is for the VEIP" },
++			{ 0, 0U, "for a LAN port" },
++			{ 10, 0x0101U, "for a LAN port" },
++			{ 3, 0x2101U, "for a LAN port" },
++			{ 3, 0x0101U, NULL },
++		};
++		uint8_t d[7] = { 1, 0x00, 0x64, 1, t[i].type,
++				 (uint8_t)(t[i].ptr >> 8), (uint8_t)t[i].ptr };
++
++		ctx = service(0xffU, 0U, 0U);
++		create(ctx, 47U, 0x2601U, "\x00\x01\x03\x0b\x06\x01", 6U);
++		zte_omci_resolve_flows(ctx);
++		n = ctx->flow_count;
++		memcpy(before, ctx->flows, sizeof(before));
++		create(ctx, 78U, 0x0101U, d, sizeof(d));
++		h_log[0] = '\0';
++		zte_omci_resolve_flows(ctx);
++		assert(ctx->flow_count == n + (t[i].why ? 0U : 1U));
++		assert(!memcmp(before, ctx->flows, n * sizeof(before[0])));
++		assert(h_logged("skipped") == (t[i].why ? 1U : 0U));
++		assert(!t[i].why || h_logged(t[i].why) == 1U);
++		free(ctx);
++	}
++
++	/* Mode 0/0: nothing to do. Filter for that VLAN only: added */
++	ctx = service(0xffU, 0U, 0U);
++	filter(ctx, 100U, 0x10U);
++	create(ctx, 78U, 1U, "\x00\x00\x00\x00\x03\x01\x01", 7U);
++	create(ctx, 78U, 2U, "\x01\x00\x64\x01\x03\x01\x01", 7U);
++	h_log[0] = '\0';
++	zte_omci_resolve_flows(ctx);
++	assert(!h_logged("skipped") && ctx->flow_count == 2U);
++	assert(flow(ctx, 1025U, 100U, 100U, ZTE_PON_VLAN_PASS));
++	assert(flow(ctx, 1025U, UNTAG, 100U, ZTE_PON_VLAN_PUSH_ANI));
++	free(ctx);
++}
++
++static void row171(struct zte_pond_ctx *ctx, unsigned int op, unsigned int ov,
++		   unsigned int ip, unsigned int iv, unsigned int et,
++		   unsigned int rm, unsigned int top, unsigned int tov,
++		   unsigned int tip, unsigned int tiv)
++{
++	uint32_t w[4] = { op << 28 | ov << 15, ip << 28 | iv << 15 | et,
++			  rm << 30 | top << 16 | tov << 3, tip << 16 | tiv << 3 };
++	uint8_t c[18] = { 0x04 };
++
++	for (unsigned int i = 0; i < 16U; i++)
++		c[2U + i] = (uint8_t)(w[i / 4U] >> (24U - 8U * (i % 4U)));
++	set(ctx, 171U, 1U, c, sizeof(c));
++}
++
++static void test_me171_log(void)
++{
++	struct zte_pond_ctx *ctx = service(0xffU, 0U, 0U);
++
++	create(ctx, 171U, 1U, "\x02\x01\x01", 3U);
++	/* Rows that need no remark: untagged -> 10, 20 -> 30, 40 as it is, the
++	 * default rows
++	 */
++	row171(ctx, 15, 4096, 15, 4096, 0, 0, 15, 0, 0, 10);
++	row171(ctx, 15, 4096, 8, 20, 0, 1, 15, 0, 8, 30);
++	row171(ctx, 15, 4096, 8, 40, 0, 0, 15, 0, 15, 0);
++	row171(ctx, 15, 4096, 14, 4096, 0, 0, 15, 0, 15, 0);
++	row171(ctx, 14, 4096, 14, 4096, 0, 0, 15, 0, 15, 0);
++	h_log[0] = '\0';
++	zte_omci_resolve_flows(ctx);
++	assert(!h_logged("OLT VLAN rule"));
++	assert(flow(ctx, 1025U, UNTAG, 10U, ZTE_PON_VLAN_PUSH_ANI));
++	assert(flow(ctx, 1025U, 20U, 30U, ZTE_PON_VLAN_TRANSLATE));
++	assert(flow(ctx, 1025U, 40U, 40U, ZTE_PON_VLAN_PASS));
++
++	row171(ctx, 8, 50, 8, 51, 0, 0, 15, 0, 15, 0);	/* two tags */
++	row171(ctx, 15, 4096, 8, 60, 0, 3, 15, 0, 15, 0);	/* discard */
++	row171(ctx, 15, 4096, 8, 70, 0, 0, 15, 0, 0, 71);	/* add a second */
++	row171(ctx, 15, 4096, 8, 80, 0, 1, 0, 82, 0, 81);	/* change + add */
++	row171(ctx, 15, 4096, 15, 4096, 2, 0, 15, 0, 0, 90);	/* PPPoE only */
++	zte_omci_resolve_flows(ctx);
++	assert(h_logged("OLT VLAN rule skipped") == 3U);
++	assert(h_logged("OLT VLAN rule only partly used") == 2U);
++	assert(h_logged("two tags") == 1U && h_logged("discarding") == 1U);
++	assert(h_logged("second tag") == 2U && h_logged("EtherType filter") == 1U);
++	assert(h_logged("loid") == 0U);
++	/* As before: the inner tag and the rule for all untagged frames */
++	assert(flow(ctx, 1025U, 80U, 81U, ZTE_PON_VLAN_TRANSLATE));
++	assert(flow(ctx, 1025U, UNTAG, 90U, ZTE_PON_VLAN_PUSH_ANI));
++	assert(!flow(ctx, 1025U, 70U, 70U, ZTE_PON_VLAN_PASS));
++
++	/* Not again with the next change */
++	zte_omci_resolve_flows(ctx);
++	assert(h_logged("OLT VLAN rule") == 5U);
++	/* And never more than ZTE_LOG_ONCE_MAX in one go */
++	for (unsigned int i = 0; i < 40U; i++)
++		row171(ctx, 8, 100 + i, 8, 51, 0, 0, 15, 0, 15, 0);
++	zte_omci_resolve_flows(ctx);
++	assert(h_logged("OLT VLAN rule") == ZTE_LOG_ONCE_MAX);
++	ctx->log_once_until_ms = 0;
++	zte_omci_resolve_flows(ctx);
++	assert(h_logged("OLT VLAN rule") == 2U * ZTE_LOG_ONCE_MAX);
++	free(ctx);
++}
++
++static void test_flow_limit(void)
++{
++	struct zte_pond_ctx *ctx = service(0x0fU, 0U, 0U);
++
++	create(ctx, 171U, 1U, "\x02\x01\x01", 3U);
++	for (unsigned int i = 0; i < 16U; i++)
++		row171(ctx, 15, 4096, 8, 100 + i, 0, 0, 15, 0, 15, 0);
++	h_log[0] = '\0';
++	zte_omci_resolve_flows(ctx);
++	assert(ctx->flow_count == 32U && !h_logged("more than"));
++	row171(ctx, 15, 4096, 8, 116, 0, 0, 15, 0, 15, 0);
++	zte_omci_resolve_flows(ctx);
++	zte_omci_resolve_flows(ctx);
++	assert(ctx->flow_count == 32U && h_logged("more than 32 flows") == 1U);
++	free(ctx);
++}
++
++/* Multicast flow of VLAN 45 with tag control @ctrl, ME 309 VID 46 and @uni */
++static struct zte_pon_flow mcast(uint8_t ctrl, int uni)
++{
++	struct zte_pond_ctx *ctx = service(0xffU, 0U, 0U);
++	uint8_t acl[26] = { 0x02, 0x00, 0x40, 0x00, 0x0f, 0xfe, 0x00, 45 };
++	uint8_t pkg[22] = { 0x04, 0x00, 0x40, 0x00, (uint8_t)(uni >> 8),
++			    (uint8_t)uni };
++	uint8_t prof[26] = { 2 };
++	struct zte_pon_flow f = { 0 };
++
++	create(ctx, 268U, 3U, "\x0f\xfe\x00\x00\x02", 5U);
++	create(ctx, 281U, 3U, "\x00\x03\x00", 3U);
++	create(ctx, 47U, 0x0102U, "\x00\x01\x04\x06\x00\x03", 6U);
++	prof[23] = ctrl;
++	prof[25] = 46U;
++	create(ctx, 309U, 7U, prof, sizeof(prof));
++	set(ctx, 309U, 7U, acl, sizeof(acl));
++	create(ctx, 310U, 0x2101U, "\x00\x00\x07", 3U);
++	pkg[13] = 7U;
++	if (uni >= 0)
++		set(ctx, 310U, 0x2101U, pkg, sizeof(pkg));
++	zte_omci_resolve_flows(ctx);
++	for (uint32_t i = 0; i < ctx->flow_count; i++)
++		if (ctx->flows[i].multicast && ctx->flows[i].ani_vid == 45U)
++			f = ctx->flows[i];
++	assert(f.gem_id == 0x0ffeU);
++	free(ctx);
++	return f;
++}
++
++static void test_package_vid(void)
++{
++	static const struct {
++		uint8_t ctrl;
++		int uni;
++		uint16_t vid;
++		uint8_t act;
++	} t[] = {
++		{ 6, 300, 300, ZTE_PON_VLAN_TRANSLATE },
++		{ 7, 300, 300, ZTE_PON_VLAN_TRANSLATE },
++		{ 6, 45, 45, ZTE_PON_VLAN_PASS },
++		{ 7, 4096, UNTAG, ZTE_PON_VLAN_PUSH_ANI },
++		{ 6, 0xffff, 46, ZTE_PON_VLAN_TRANSLATE },
++		{ 6, 4097, 45, ZTE_PON_VLAN_PASS },
++		{ 6, -1, 45, ZTE_PON_VLAN_PASS },
++		/* The others do not look at the package, as before */
++		{ 0, 300, 45, ZTE_PON_VLAN_PASS },
++		{ 1, 300, UNTAG, ZTE_PON_VLAN_PUSH_ANI },
++		{ 2, 300, 45, ZTE_PON_VLAN_PASS },
++		{ 3, 300, 46, ZTE_PON_VLAN_TRANSLATE },
++		{ 4, 300, 46, ZTE_PON_VLAN_TRANSLATE },
++		{ 5, 300, 46, ZTE_PON_VLAN_TRANSLATE },
++	};
++
++	for (unsigned int i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
++		struct zte_pon_flow f = mcast(t[i].ctrl, t[i].uni);
++
++		assert(f.uni_vid == t[i].vid && f.vlan_act == t[i].act);
++	}
++}
++
++static void test_untag_pbit(void)
++{
++	static const struct {
++		uint8_t mask0, option, pbit, want0, want1;
++	} t[] = {
++		{ 0x0f, 0, 5, 0x0f, 0xf0 },	/* option off */
++		{ 0x0f, 1, 0, 0x0f, 0xf0 },	/* P-bit 0: nothing to do */
++		{ 0x0f, 1, 5, 0x0e, 0xff },
++		{ 0x01, 1, 5, 0x20, 0xff },	/* never 0, that means all */
++		{ 0xf0, 1, 5, 0xff, 0x0e },
++	};
++
++	for (unsigned int i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
++		struct zte_pond_ctx *ctx = service(t[i].mask0, t[i].option, t[i].pbit);
++		const struct zte_pon_flow *f0, *f1;
++
++		/* bridge untagged frames only */
++		filter(ctx, 0U, 0x01U);
++		zte_omci_resolve_flows(ctx);
++		assert(ctx->flow_count == 2U);
++		f0 = flow(ctx, 1025U, UNTAG, UNTAG, ZTE_PON_VLAN_PASS);
++		f1 = flow(ctx, 1026U, UNTAG, UNTAG, ZTE_PON_VLAN_PASS);
++		assert(f0 && f1);
++		assert(f0->pbit_mask == t[i].want0 && f1->pbit_mask == t[i].want1);
++		free(ctx);
++
++		/* Tagged and unspecified flows keep their P-bits */
++		ctx = service(t[i].mask0, t[i].option, t[i].pbit);
++		zte_omci_resolve_flows(ctx);
++		f0 = flow(ctx, 1025U, UNSPEC, UNSPEC, ZTE_PON_VLAN_PASS);
++		assert(f0 && f0->pbit_mask == t[i].mask0);
++		filter(ctx, 100U, 0x10U);
++		zte_omci_resolve_flows(ctx);
++		f0 = flow(ctx, 1025U, 100U, 100U, ZTE_PON_VLAN_PASS);
++		assert(f0 && f0->pbit_mask == t[i].mask0);
++		free(ctx);
++	}
++}
++
++int main(void)
++{
++	char dir[] = "/tmp/zte-net-XXXXXX";
++
++	assert(mkdtemp(dir) && setenv("ZTE_PON_SYS_NET_DIR", dir, 1) == 0);
++	test_me78(dir);
++	test_me171_log();
++	test_flow_limit();
++	test_package_vid();
++	test_untag_pbit();
++	assert(rmdir(dir) == 0);
++	puts("omci flows: ok");
++	return 0;
++}
+diff --git a/package/zte/zte-pon-tools/tests/test_omci_mib.c b/package/zte/zte-pon-tools/tests/test_omci_mib.c
+new file mode 100644
+index 0000000000..ad307391eb
+--- /dev/null
++++ b/package/zte/zte-pon-tools/tests/test_omci_mib.c
+@@ -0,0 +1,211 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Host test of the OMCI MIB: repeated messages, unknown attributes, the MEs
++ * whose layout follows the stock firmware, and what the MIB upload carries.
++ * Built by run_tests.sh.
++ */
++#include "omci_host.h"
++
++enum { CREATE = 4, DELETE = 6, SET = 8, GET = 9, UPLOAD = 13, UPLOAD_NEXT = 14,
++       RESET = 15 };
++
++static uint8_t tx[ZTE_PON_OMCI_MAX_PDU + 16];
++
++static void test_repeat(void)
++{
++	static const uint8_t gem[32] = { 0x04, 0x01, 0x80, 0x01, 0x03 };
++	static const uint8_t none[2];
++	struct zte_pond_ctx *ctx = h_new(ZTE_PON_MODE_GPON);
++	uint8_t first[44], sync;
++
++	assert(h_req(ctx, CREATE, 268U, 1U, gem, sizeof(gem), tx) == 0U);
++	memcpy(first, tx, sizeof(first));
++	assert(ctx->mib_data_sync == 1U);
++	/* The answer was lost: the same message again, twice */
++	assert(h_send(ctx, CREATE, 268U, 1U, gem, sizeof(gem), tx) == 0U);
++	assert(!memcmp(first, tx, sizeof(first)) && ctx->mib_data_sync == 1U);
++	assert(h_send(ctx, CREATE, 268U, 1U, gem, sizeof(gem), tx) == 0U);
++	assert(ctx->mib_data_sync == 1U);
++	/* A Get in between changes nothing */
++	assert(h_send(ctx, GET, 268U, 1U, "\x80", 2U, tx) == 0U && tx[11] == 0x04U);
++	assert(h_send(ctx, CREATE, 268U, 1U, gem, sizeof(gem), tx) == 0U);
++	assert(ctx->mib_data_sync == 1U);
++
++	/* Same transaction ID, other request: carried out (constant-TCI OLTs) */
++	assert(h_send(ctx, DELETE, 268U, 1U, none, 0U, tx) == 0U);
++	assert(ctx->mib_data_sync == 2U && !zte_omci_find_me_const(ctx, 268U, 1U));
++	assert(h_send(ctx, CREATE, 268U, 1U, gem, sizeof(gem), tx) == 0U);
++	assert(ctx->mib_data_sync == 3U && zte_omci_find_me_const(ctx, 268U, 1U));
++	/* Same contents, new transaction ID: carried out */
++	assert(h_req(ctx, SET, 268U, 1U, "\x80\x00\x04\x02", 4U, tx) == 0U);
++	assert(h_req(ctx, SET, 268U, 1U, "\x80\x00\x04\x02", 4U, tx) == 0U);
++	assert(ctx->mib_data_sync == 5U);
++
++	/* A refused request is not kept */
++	sync = ctx->mib_data_sync;
++	assert(h_req(ctx, SET, 131U, 0U, "\x08\x00", 2U, tx) == 3U);
++	assert(ctx->omci_repeat.req_len == 0U && ctx->mib_data_sync == sync);
++
++	/* MIB reset, repeated, then the next session starts clean */
++	assert(h_req(ctx, RESET, 2U, 0U, none, 0U, tx) == 0U);
++	assert(h_send(ctx, RESET, 2U, 0U, none, 0U, tx) == 0U);
++	assert(ctx->mib_data_sync == 0U);
++	assert(h_req(ctx, CREATE, 268U, 1U, gem, sizeof(gem), tx) == 0U);
++	zte_omci_mib_reset(ctx);
++	assert(h_send(ctx, CREATE, 268U, 1U, gem, sizeof(gem), tx) == 0U);
++	assert(ctx->mib_data_sync == 1U && zte_omci_find_me_const(ctx, 268U, 1U));
++
++	/* Extended message, with a length that is not all there */
++	{
++		uint8_t rx[64] = { 0, 9, 0x48, 0x0b, 0x01, 0x0c, 0, 1, 0, 4,
++				   0x80, 0x00, 0x04, 0x03 };
++		size_t n = 0;
++
++		for (unsigned int i = 0; i < 2U; i++) {
++			assert(!zte_omci_handle_pdu(ctx, rx, sizeof(rx), tx,
++						    sizeof(tx), &n));
++			assert(n == 11U && tx[10] == 0U && ctx->mib_data_sync == 2U);
++		}
++		rx[8] = 0xffU;
++		assert(zte_omci_handle_pdu(ctx, rx, sizeof(rx), tx, sizeof(tx), &n));
++	}
++	free(ctx);
++}
++
++static void test_set_unknown(void)
++{
++	struct zte_pond_ctx *ctx = h_new(ZTE_PON_MODE_GPON);
++	const struct zte_omci_me *e;
++
++	/* ME 131 ends at attribute 4: 5 and 16 are left out */
++	assert(h_req(ctx, SET, 131U, 0U, "\x88\x01OLT1zz", 9U, tx) == 0U);
++	e = zte_omci_find_me_const(ctx, 131U, 0U);
++	assert(!memcmp(e->attrs[1].val, "OLT1", 4) && ctx->mib_data_sync == 1U);
++	/* None that we know: refused, as before */
++	assert(h_req(ctx, SET, 131U, 0U, "\x08\x00z", 3U, tx) == 3U);
++	/* An unknown one before a known one (made here) stays an error */
++	((struct zte_omci_me *)e)->attrs[2].present = false;
++	assert(h_req(ctx, SET, 131U, 0U, "\xe0\x00OLT2", 6U, tx) == 3U);
++	assert(!memcmp(e->attrs[1].val, "OLT1", 4) && ctx->mib_data_sync == 1U);
++
++	/* ME 277 attributes 4, 5, 7 and 13-16 */
++	assert(h_req(ctx, SET, 277U, 0x8000U,
++		     "\x1a\x0f\x00\x01\x00\x02\x80\x02\x01\x02\x03\x04\x05"
++		     "\x06\x07\x08\x11\x12\x0a\x01", 20U, tx) == 0U);
++	e = zte_omci_find_me_const(ctx, 277U, 0x8000U);
++	assert(e->attrs[4].val[1] == 1U && e->attrs[5].val[1] == 2U);
++	assert(!memcmp(e->attrs[7].val, "\x80\x02", 2));
++	free(ctx);
++}
++
++static void test_layout(void)
++{
++	struct zte_pond_ctx *ctx = h_new(ZTE_PON_MODE_GPON);
++
++	/* Operator, version 0, HGU, 2; a write does not touch the LOID state */
++	assert(h_req(ctx, GET, 65529U, 0U, "\xf0\x00", 2U, tx) == 0U);
++	assert(tx[9] == 0xf0U && !memcmp(&tx[11], "\0CTC\0\1\2", 7));
++	assert(h_req(ctx, GET, 65457U, 0U, "\xf0\x00", 2U, tx) == 0U);
++	assert(tx[9] == 0xf0U && !memcmp(&tx[11], "\0CUC\0\1\2", 7));
++	assert(h_req(ctx, SET, 65529U, 0U, "\x10\x00\x01", 3U, tx) == 0U);
++	assert(ctx->auth_status == -1);
++	assert(h_req(ctx, SET, 65530U, 0U, "\x10\x00\x01", 3U, tx) == 0U);
++	assert(ctx->auth_status == 1);
++
++	/* The LOID is still there for a Get */
++	assert(h_req(ctx, GET, 65530U, 0U, "\x40\x00", 2U, tx) == 0U);
++	assert(!memcmp(&tx[11], "loidtext", 9));
++	assert(h_req(ctx, GET, 65530U, 0U, "\x20\x00", 2U, tx) == 0U);
++	assert(!memcmp(&tx[11], "loidpass", 9));
++	assert(h_req(ctx, GET, 256U, 0U, "\x00\x40", 2U, tx) == 0U);
++	assert(!memcmp(&tx[11], "loidtext", 9));
++
++	/* VEIP, ME 133 and the priority queues */
++	assert(h_req(ctx, GET, 329U, 0x0101U, "\x18\x00", 2U, tx) == 0U);
++	assert(!memcmp(&tx[11], "\0\0\xff\xff", 4));
++	assert(!zte_omci_find_me_const(ctx, 133U, 0U));
++	assert(h_req(ctx, GET, 277U, 0x800aU, "\x07\x0f", 2U, tx) == 0U);
++	assert(!memcmp(&tx[11], "\x80\x02\x00\x02\x80\x02\x01"
++				"\0\x20\0\x20\0\x20\0\x20\xff\xff\x09\0", 19));
++	assert(h_req(ctx, GET, 277U, 3U, "\x04\x00", 2U, tx) == 0U);
++	assert(!memcmp(&tx[11], "\x01\x01\x00\x03", 4));
++	free(ctx);
++}
++
++static void test_upload(void)
++{
++	struct zte_pond_ctx *ctx = h_new(ZTE_PON_MODE_GPON);
++	unsigned int cnt, q1 = 0, q2 = 0;
++	bool saw_529 = false, saw_457 = false;
++
++	(void)h_req(ctx, UPLOAD, 2U, 0U, "", 0U, tx);
++	cnt = (unsigned int)tx[8] << 8 | tx[9];
++	assert(cnt > 100U && cnt < ZTE_MAX_UPLOAD_RECS);
++	for (unsigned int i = 0; i < cnt; i++) {
++		uint8_t seq[2] = { (uint8_t)(i >> 8), (uint8_t)i };
++		unsigned int me, mask;
++
++		(void)h_req(ctx, UPLOAD_NEXT, 2U, 0U, seq, 2U, tx);
++		me = (unsigned int)tx[8] << 8 | tx[9];
++		mask = (unsigned int)tx[12] << 8 | tx[13];
++		assert(me != 65530U && (me != 256U || !(mask & 0x0078U)));
++		for (unsigned int o = 14; o + 8U <= 40U; o++)
++			assert(memcmp(&tx[o], "loidtext", 8) &&
++			       memcmp(&tx[o], "loidpass", 8));
++		saw_529 |= me == 65529U && mask == 0xf000U;
++		saw_457 |= me == 65457U && mask == 0xf000U;
++		/* zte-fttrd reads the related port behind attributes 1-5 */
++		if (me == 277U && mask == 0xfff0U && tx[23] == 0x80U)
++			q1++;
++		else if (me == 277U && mask == 0x000fU)
++			q2++;
++	}
++	assert(saw_529 && saw_457 && q1 == 64U && q2 == 72U);
++	free(ctx);
++}
++
++static void test_table_full(void)
++{
++	struct zte_pond_ctx *ctx = h_new(ZTE_PON_MODE_GPON);
++	uint8_t row[18] = { 0x04, 0x00, 0xf8, 0, 0, 0, 0xf0, 0, 0, 0,
++			    0, 0x0f, 0, 0, 0, 0x0f, 0, 0 };
++
++	assert(h_req(ctx, CREATE, 171U, 1U, "\x02\x01\x01", 3U, tx) == 0U);
++	for (unsigned int i = 0; i < 70U; i++) {
++		row[8] = (uint8_t)i;
++		assert(h_req(ctx, SET, 171U, 1U, row, sizeof(row), tx) == 0U);
++	}
++	assert(h_logged("table of ME 171 is full") == 1U);
++	free(ctx);
++}
++
++static void test_tx_scale(void)
++{
++	static const uint8_t ten_g[] = { ZTE_PON_MODE_XGPON, ZTE_PON_MODE_XGSPON,
++					 ZTE_PON_MODE_10GEPON_ASYM,
++					 ZTE_PON_MODE_10GEPON_SYM };
++
++	for (unsigned int i = 0; i < sizeof(ten_g); i++) {
++		assert(zte_bosa_tx_scale("GN28L95", ten_g[i]) == 2U);
++		assert(zte_bosa_tx_scale("GN28L96", ten_g[i]) == 2U);
++		assert(zte_bosa_tx_scale("GN25L95", ten_g[i]) == 1U);
++		assert(zte_bosa_tx_scale("UX3360", ten_g[i]) == 1U);
++	}
++	assert(zte_bosa_tx_scale("GN28L95", ZTE_PON_MODE_GPON) == 1U);
++	assert(zte_bosa_tx_scale("GN28L95", ZTE_PON_MODE_EPON) == 1U);
++	assert(zte_bosa_tx_scale("GN28L97", ZTE_PON_MODE_GPON) == 2U);
++	assert(zte_bosa_tx_scale("unknown", ZTE_PON_MODE_XGSPON) == 1U);
++	assert(zte_bosa_tx_scale("", -1) == 1U);
++}
++
++int main(void)
++{
++	test_repeat();
++	test_set_unknown();
++	test_layout();
++	test_upload();
++	test_table_full();
++	test_tx_scale();
++	puts("omci mib: ok");
++	return 0;
++}
+-- 
+2.53.0.windows.2
+

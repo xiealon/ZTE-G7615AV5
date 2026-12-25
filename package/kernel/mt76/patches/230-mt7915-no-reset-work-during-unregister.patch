@@ -1,4 +1,4 @@
-From: ZWRT-Mod <dev@zwrt.local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt76: mt7915: do not queue reset work after an MCU timeout during unregister
 
 0016 stops mt7915_reset() once hw_init_done is cleared, but
@@ -15,11 +15,10 @@ nothing to clear it.
 
 Not run on a device.
 
-Signed-off-by: ZWRT-Mod <dev@zwrt.local>
----
+
 --- a/mt7915/init.c
 +++ b/mt7915/init.c
-@@ -1366,8 +1366,8 @@ int mt7915_register_device(struct mt7915
+@@ -1366,8 +1366,8 @@ int mt7915_register_device(struct mt7915_dev *dev)
  unreg_ext_phy:
  	mt7915_set_hw_init_done(dev, false);
  	cancel_work_sync(&dev->init_work);

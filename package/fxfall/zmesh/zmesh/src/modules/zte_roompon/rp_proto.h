@@ -175,7 +175,7 @@ int rp_mac_parse(const char *s, uint8_t mac[6]);
 void rp_mac_fmt12(const uint8_t mac[6], char out[13]);
 void rp_mac_fmt17(const uint8_t mac[6], char out[18]);
 
-/* Hex string <-> bytes for raw pushes from UCI/ubus. */
+/* Hex string <-> bytes for raw pushes from UCI and the push op. */
 uint8_t *rp_hex_decode(const char *hex, size_t *outlen);
 
 /* Stock firmware image check for SET_SFU_UPGRADE (own design guard). */
@@ -230,8 +230,47 @@ int rp_zscp_check_radio_set(const char *const *kv, size_t nkv, const char **err)
 const char *rp_radio_type_norm(const char *v);
 
 /*
- * Check MF fields before sending (G1615 mf_mqtt handlers, see
- * mf-param-audit): kv holds string pairs, keys in canonical spelling.
+ * FrequencyWidth of 80 and 160 MHz as each channel takes it. MF: the Auto
+ * names only (the MF handlers in the G1615 /bin/fttr, sub_225E8, refuse
+ * "80M"/"160M"; the newer mf_mqtt takes both for the same setting). ZSCP:
+ * "80M"/"160M" (every Auto name means at most 40 MHz there). Other values
+ * come back as they are.
+ */
+const char *rp_width_mf(const char *v);
+const char *rp_width_zscp(const char *v);
+
+/* Highest MHz a FrequencyWidth allows: 20, 40, 80 or 160; 0 = unknown. */
+unsigned int rp_width_mhz(const char *v);
+
+/*
+ * 5G: channel 165 only with 20 MHz, channels above 64 not with 160 MHz
+ * (the slave refuses the whole request). c 0 = auto. Returns 0 or -1.
+ */
+int rp_radio_chan_width(long c, unsigned int mhz, const char **err);
+
+/*
+ * PHY generation (0 HT, 1 VHT, 2 HE, 3 EHT, as ZMESH_GEN_*) of a Standard as
+ * MF ("11ax", "11bgn") or ZSCP ("a/n/ac/ax") spells it, -1 for none of them.
+ */
+int rp_std_gen(const char *v);
+
+/*
+ * "HE80" to generation and MHz; "80" alone gives gen -1. Returns 0, or -1
+ * for anything else (also 320 MHz: no stock slave has it).
+ */
+int rp_htmode_parse(const char *v, int *gen, unsigned int *mhz);
+
+/*
+ * Band of a station report: 0 = 2.4G, 1 = 5G, -1 = unknown (wired too).
+ * From RadioType, else the SSID number of ConnectInterface (1-4 = 2.4G,
+ * 5-8 = 5G), else wlanN of Interface (0-3, 4-7: seen on the G1615 only).
+ * Each may be NULL.
+ */
+int rp_sta_band(const char *radio, const char *ssid_if, const char *ifname);
+
+/*
+ * Check MF fields before sending (as the G1615 mf_mqtt handlers do): kv
+ * holds string pairs, keys in canonical spelling.
  * ssid_max is the highest SSIDIndex (4 * WLAN count, 8 on the G1615).
  * GET commands pass unless a RadioType is malformed. Returns 0 or -1 with
  * *err set to a static message.

@@ -135,6 +135,20 @@ for (let s in aps) {
 	if (s.zmesh_orig_ssid != null && s.zmesh_orig_ssid != ZMESH_UNSET)
 		wl_changed = set_if_diff('wireless', sn, 'zmesh_orig_ssid', r.ssid) || wl_changed;
 
+	/* The MAC list came from the mesh */
+	if (s.zmesh_acl != null) {
+		for (let opt in [ 'macfilter', 'maclist' ]) {
+			if (s[`zmesh_acl_${opt}`] != null) {
+				uci.set('wireless', sn, opt, s[`zmesh_acl_${opt}`]);
+				uci.delete('wireless', sn, `zmesh_acl_${opt}`);
+			} else {
+				uci.delete('wireless', sn, opt);
+			}
+		}
+		uci.delete('wireless', sn, 'zmesh_acl');
+		wl_changed = true;
+	}
+
 	/* First LAN AP of the radio, preferring default_<radio>, feeds the profile */
 	if (!r.ap || sn == `default_${r.name}`)
 		r.ap = sn;
