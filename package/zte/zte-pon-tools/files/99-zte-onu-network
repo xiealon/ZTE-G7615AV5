@@ -64,6 +64,20 @@ case "$(board_name)" in
 	uci -q set wireless.default_radio1.ssid='ZTE2'
 	uci -q set wireless.default_radio1.key='12345678'
 	uci -q set wireless.default_radio1.encryption='psk-mixed'
+	# Router mode: use the 2.5G port (DTS label lan1) as WAN (DHCP client),
+	# remove it from the LAN bridge; PON registration and PON-dependent
+	# FTTR/RoomPON are disabled by default.  The PON drivers/packages stay.
+	for sec in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=device$/\1/p'); do
+		[ "$(uci -q get "network.$sec.name")" = "br-lan" ] && uci -q del_list "network.$sec.ports=lan1"
+	done
+	uci -q delete network.wan
+	uci -q set network.wan='interface'
+	uci -q set network.wan.device='lan1'
+	uci -q set network.wan.proto='dhcp'
+	uci -q set pon.main.enabled='0'
+	uci -q set zte_fttr.global.enabled='0'
+	uci -q set zmesh.roompon.enabled='0'
+	uci -q set zmesh.roompon.require_fttr='0'
 	;;
 esac
 
