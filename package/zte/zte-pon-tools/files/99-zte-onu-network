@@ -14,7 +14,7 @@ esac
 
 uci -q set network.lan.device=br-lan
 uci -q set network.lan.proto=static
-uci -q set network.lan.ipaddr=192.168.1.1
+uci -q set network.lan.ipaddr=10.1.1.1
 uci -q set network.lan.netmask=255.255.255.0
 
 
@@ -51,6 +51,19 @@ case "$(board_name)" in
 	uci -q set zmesh.global.role='controller'
 	uci -q set zmesh.roompon.enabled='1'
 	uci -q set zmesh.roompon.require_fttr='1'
+	# Default Wi-Fi: ZTE2 / 12345678, WPA-PSK/WPA2-PSK mixed (psk-mixed)
+	uci -q set zmesh.global.ssid='ZTE2'
+	uci -q set zmesh.global.ssid_5g='ZTE2'
+	uci -q set zmesh.global.encryption='psk-mixed'
+	uci -q set zmesh.global.encryption_5g='psk-mixed'
+	uci -q set zmesh.global.passphrase='12345678'
+	uci -q set zmesh.global.passphrase_5g='12345678'
+	uci -q set wireless.default_radio0.ssid='ZTE2'
+	uci -q set wireless.default_radio0.key='12345678'
+	uci -q set wireless.default_radio0.encryption='psk-mixed'
+	uci -q set wireless.default_radio1.ssid='ZTE2'
+	uci -q set wireless.default_radio1.key='12345678'
+	uci -q set wireless.default_radio1.encryption='psk-mixed'
 	;;
 esac
 
