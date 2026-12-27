@@ -1,0 +1,107 @@
+name: Build G7615AV5 firmware
+
+# Fork-specific builder for xiealon/ZTE-G7615AV5.
+# Manual only: does not run on push, and does not publish releases.
+# The upstream "Build firmware packages" workflow relies on external ZWRT-* device
+# repositories that this fork does not have; this workflow builds directly from
+# configs/zte_zx279133_g7615av5.config and uploads the result as an artifact.
+
+run-name: Build G7615AV5 firmware (${{ inputs.config }} @ ${{ inputs.ref }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or full commit SHA to build'
+        required: true
+        default: main
+        type: string
+      config:
+        description: 'Config name under configs/ (without the .config suffix)'
+        required: true
+        default: zte_zx279133_g7615av5
+        type: string
+      upload_artifact:
+        description: 'Upload built images as workflow artifacts'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-g7615av5-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  FORCE_UNSAFE_CONFIGURE: '1'
+
+jobs:
+  build:
+    name: Build G7615AV5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Show source revision
+        run: |
+          echo "commit=$(git rev-parse HEAD)"
+          git log -1 --format='%H %s'
+
+      - name: Install build dependencies and free disk space
+        run: bash .github/firmware/build.sh setup
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load G7615AV5 config
+        env:
+          CONFIG_NAME: ${{ inputs.config }}
+        run: |
+          cfg="configs/${CONFIG_NAME}.config"
+          test -f "$cfg" || { echo "config not found: $cfg"; exit 1; }
+          cp "$cfg" .config
+          make defconfig
+          echo "=== selected target / TR069 / honk BTF options ==="
+          grep -E '^CONFIG_TARGET_zte_zx279133|^CONFIG_TARGET_PROFILE|^CONFIG_PACKAGE_(easycwmp|libmicroxml|luci-app-easycwmp|luci-app-zte-tr069)=|^CONFIG_(EASYCWMP_[A-Z0-9_]+|KERNEL_DEBUG_INFO|KERNEL_DEBUG_INFO_BTF|KERNEL_DEBUG_INFO_BTF_MODULES|KERNEL_MODULE_ALLOW_BTF_MISMATCH|KERNEL_DEBUG_INFO_REDUCED|DWARVES)=' .config | head -40
+
+      - name: Download source archives
+        run: make download -j"$(nproc)"
+
+      - name: Build firmware
+        run: make -j"$(nproc)"
+
+      - name: Show build outputs and hashes
+        run: |
+          ls -lh bin/targets/zte/zx279133/
+          sha256sum bin/targets/zte/zx279133/*squashfs-sysupgrade.bin | tee build-sha256.txt
+          cat bin/targets/zte/zx279133/version.buildinfo
+
+      - name: Upload firmware artifacts
+        if: ${{ inputs.upload_artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: G7615AV5-${{ github.run_number }}
+          path: |
+            bin/targets/zte/zx279133/*squashfs-sysupgrade.bin
+            bin/targets/zte/zx279133/*initramfs.itb
+            bin/targets/zte/zx279133/*.manifest
+            bin/targets/zte/zx279133/sha256sums
+            bin/targets/zte/zx279133/version.buildinfo
+            bin/targets/zte/zx279133/config.buildinfo
+            build-sha256.txt
+          if-no-files-found: error
+          retention-days: 14
