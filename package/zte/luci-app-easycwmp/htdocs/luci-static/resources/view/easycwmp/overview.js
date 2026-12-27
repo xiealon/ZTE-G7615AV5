@@ -76,6 +76,15 @@ return view.extend({
 		o.datatype = 'port';
 		o.placeholder = '58000';
 
+		o = s.option(form.Value, 'username', _('连接请求用户名 (Connection Request)'),
+			_('ACS 反向连接设备时 HTTP Digest 认证使用的用户名（不是 ACS 用户名）。'));
+		o.placeholder = 'RMS';
+		o.rmempty = true;
+
+		o = s.option(form.Value, 'password', _('连接请求密码 (Connection Request)'));
+		o.password = true;
+		o.rmempty = true;
+
 		o = s.option(form.ListValue, 'authentication', _('认证方式'));
 		o.value('Digest', 'Digest');
 		o.value('Basic', 'Basic');
@@ -116,6 +125,12 @@ return view.extend({
 		o.datatype = 'uinteger';
 		o.placeholder = '3600';
 		o.depends('periodic_enable', '1');
+
+
+		o = s.option(form.Flag, 'http100continue_disable', _('禁用 HTTP Expect: 100-continue'),
+			_('部分运营商 ACS 不能正确处理 Expect: 100-continue；开启后禁用该请求头。'));
+		o.rmempty = false;
+		o.default = '0';
 
 		/* ---------- 设备信息 ---------- */
 		s = m.section(form.TypedSection, 'device', _('设备信息（上报给 ACS）'));
