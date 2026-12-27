@@ -73,6 +73,7 @@ define Package/luci-app-zte-tr069/install
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/zte-tr069
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/zte-tr069/main.js $(1)/www/luci-static/resources/view/zte-tr069/main.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/zte-tr069/main2.js $(1)/www/luci-static/resources/view/zte-tr069/main2.js
 endef
 
 $(eval $(call BuildPackage,luci-app-zte-tr069))

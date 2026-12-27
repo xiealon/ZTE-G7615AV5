@@ -35,7 +35,8 @@ function callProbe() {
 	});
 }
 
-function serviceRunning(svc) {
+function serviceRunning(map) {
+	var svc = (map && map.easycwmpd) || map;
 	if (!svc || !svc.instances)
 		return false;
 	for (var k in svc.instances)
