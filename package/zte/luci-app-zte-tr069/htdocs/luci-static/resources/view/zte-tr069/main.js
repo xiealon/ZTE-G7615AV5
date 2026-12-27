@@ -7,8 +7,9 @@
 'require ui';
 
 var callIfStatus = rpc.declare({
-	object: 'network.interface.tr069_wan',
+	object: 'network.interface',
 	method: 'status',
+	params: [ 'interface' ],
 	expect: {}
 });
 
@@ -64,7 +65,7 @@ return view.extend({
 		return Promise.all([
 			uci.load('tr069'),
 			uci.load('easycwmp'),
-			callIfStatus().catch(function() { return {}; }),
+			callIfStatus('tr069_wan').catch(function() { return {}; }),
 			callServiceList('easycwmpd').catch(function() { return {}; }),
 			callProbe().catch(function() { return {}; })
 		]);

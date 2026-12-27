@@ -5,6 +5,14 @@
 		"action": {
 			"type": "view",
 			"path": "zte-tr069/main"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-zte-tr069"
+			],
+			"uci": {
+				"tr069": true
+			}
 		}
 	}
 }
