@@ -1,0 +1,10 @@
+--- a/ext/openwrt/config/easycwmp
++++ b/ext/openwrt/config/easycwmp
+@@ -29,4 +29,5 @@
+ 	option product_class easycwmp
+ 	option serial_number FFFFFF123456
+ 	option hardware_version example_hw_version
+-	option software_version example_sw_version
+\ No newline at end of file
++	option software_version example_sw_version
++config ctl 'ctl'
