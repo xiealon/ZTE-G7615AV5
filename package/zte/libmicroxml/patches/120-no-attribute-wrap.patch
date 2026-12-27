@@ -1,0 +1,29 @@
+--- a/mxml-private.c
++++ b/mxml-private.c
+@@ -210,7 +210,7 @@
+ 
+     global->num_entity_cbs = 1;
+     global->entity_cbs[0]  = _mxml_entity_cb;
+-    global->wrap           = 72;
++    global->wrap           = 0;
+   }
+ 
+   return (global);
+@@ -292,7 +292,7 @@
+ 
+     global->num_entity_cbs = 1;
+     global->entity_cbs[0]  = _mxml_entity_cb;
+-    global->wrap           = 72;
++    global->wrap           = 0;
+ 
+     TlsSetValue(_mxml_tls_index, (LPVOID)global); 
+   }
+@@ -314,7 +314,7 @@
+     NULL,				/* error_cb */
+     1,					/* num_entity_cbs */
+     { _mxml_entity_cb },		/* entity_cbs */
+-    72,					/* wrap */
++    0,					/* wrap */
+     NULL,				/* custom_load_cb */
+     NULL				/* custom_save_cb */
+   };

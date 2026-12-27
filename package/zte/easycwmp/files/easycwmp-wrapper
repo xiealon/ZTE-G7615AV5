@@ -1,0 +1,3 @@
+#!/bin/sh
+# Direct exec: the upstream easycwmp.sh expects stdin/stdout; captured by its json_input loop.
+exec /usr/sbin/easycwmp-real "$@"

@@ -1,0 +1,38 @@
+--- a/src/messages.h
++++ b/src/messages.h
+@@ -20,7 +20,7 @@
+ 	"xmlns:soap_enc=\"http://schemas.xmlsoap.org/soap/encoding/\" " 			\
+ 	"xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" "							\
+ 	"xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "					\
+-	"xmlns:cwmp=\"urn:dslforum-org:cwmp-1-2\">" 								\
++	"xmlns:cwmp=\"urn:dslforum-org:cwmp-1-0\">" 								\
+ 		"<soap_env:Header>" 													\
+ 		"<cwmp:ID soap_env:mustUnderstand=\"1\"/>"								\
+ 	"</soap_env:Header>"														\
+@@ -50,7 +50,7 @@
+ 	"xmlns:soap_enc=\"http://schemas.xmlsoap.org/soap/encoding/\" " \
+ 	"xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" "				\
+ 	"xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "		\
+-	"xmlns:cwmp=\"urn:dslforum-org:cwmp-1-2\">" 					\
++	"xmlns:cwmp=\"urn:dslforum-org:cwmp-1-0\">" 					\
+ 	"<soap_env:Header>" 											\
+ 		"<cwmp:ID soap_env:mustUnderstand=\"1\"/>"					\
+ 	"</soap_env:Header>"											\
+@@ -64,7 +64,7 @@
+ 	"xmlns:soap_enc=\"http://schemas.xmlsoap.org/soap/encoding/\" " \
+ 	"xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" "				\
+ 	"xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "		\
+-	"xmlns:cwmp=\"urn:dslforum-org:cwmp-1-2\">" 					\
++	"xmlns:cwmp=\"urn:dslforum-org:cwmp-1-0\">" 					\
+ 		"<soap_env:Header>" 										\
+ 		"<cwmp:ID soap_env:mustUnderstand=\"1\"/>"					\
+ 	"</soap_env:Header>"											\
+@@ -81,7 +81,7 @@
+ 	"xmlns:soap_enc=\"http://schemas.xmlsoap.org/soap/encoding/\" " \
+ 	"xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" "				\
+ 	"xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "		\
+-	"xmlns:cwmp=\"urn:dslforum-org:cwmp-1-2\">" 					\
++	"xmlns:cwmp=\"urn:dslforum-org:cwmp-1-0\">" 					\
+ 		"<soap_env:Header>" 										\
+ 		"<cwmp:ID soap_env:mustUnderstand=\"1\"/>"					\
+ 	"</soap_env:Header>"											\

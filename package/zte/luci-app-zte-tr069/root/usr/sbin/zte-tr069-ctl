@@ -1,0 +1,396 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# zte-tr069-ctl - manage the TR069 dedicated management channel on ZWRT.
+#
+# Creates an isolated 802.1Q VLAN WAN interface (DHCP, no default route,
+# peer DNS disabled, private routing table) and points easycwmpd at it.
+# Modelled on the ZWRT zte-iptv dedicated-channel pattern but stripped down
+# to what CWMP needs: no bridge, no multicast, no IPoE auth.
+#
+# Usage: zte-tr069-ctl <boot|apply|disable>
+
+IFACE="tr069_wan"
+DEVSEC="tr069_wan_dev"
+
+log() { logger -t zte-tr069 "$*" 2>/dev/null || true; }
+
+uci_get() { uci -q get "$1" 2>/dev/null || printf '%s' "${2:-}"; }
+
+# Locate the physical upstream (PON) netdev. Same discovery order as zte-iptv.
+find_pon_netdev() {
+	local p dev
+	for p in /sys/bus/platform/drivers/zx279133-pon/*/net/*; do
+		[ -d "$p" ] || continue
+		dev="${p##*/}"
+		[ -n "$dev" ] && { printf '%s' "$dev"; return 0; }
+	done
+	dev="$(uci_get pon.main.device)"
+	if [ -n "$dev" ] && [ -d "/sys/class/net/$dev" ]; then
+		printf '%s' "$dev"; return 0
+	fi
+	[ -d /sys/class/net/pon ] && { printf 'pon'; return 0; }
+	return 1
+}
+
+resolve_wan_dev() {
+	local cfg_dev pon_dev wan_u
+	cfg_dev="$(uci_get tr069.main.wan_dev auto)"
+	if [ -n "$cfg_dev" ] && [ "$cfg_dev" != "auto" ]; then
+		printf '%s' "${cfg_dev%%.*}"; return 0
+	fi
+	pon_dev="$(find_pon_netdev 2>/dev/null || true)"
+	[ -n "$pon_dev" ] && { printf '%s' "$pon_dev"; return 0; }
+	wan_u="$(uci_get network.wan.device)"
+	[ -n "$wan_u" ] && { printf '%s' "${wan_u%%.*}"; return 0; }
+	printf 'pon'
+}
+
+# Extract ACS hostname from easycwmp URL (strip scheme, path, port, credentials).
+acs_host() {
+	local url="${1:-}"
+	url="${url#*://}"
+	url="${url#*@}"
+	url="${url%%/*}"
+	url="${url%%:*}"
+	printf '%s' "$url"
+}
+
+# Is the value a plain IPv4 address?
+is_ipv4() {
+	case "$1" in
+		''|*[!0-9.]*) return 1 ;;
+	esac
+	local IFS=.; set -- $1
+	[ "$#" -eq 4 ] || return 1
+	for o in "$@"; do
+		case "$o" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$o" -ge 0 ] && [ "$o" -le 255 ] || return 1
+	done
+	return 0
+}
+
+cleanup_runtime() {
+	local tbl="$1" uid
+	uid="$(uci_get tr069.main.cwmp_uid 3000)"
+	ip -4 route del unreachable default metric 65535 table "$tbl" 2>/dev/null || true
+	ip -4 rule del uidrange "${uid}-${uid}" table "$tbl" 2>/dev/null || true
+}
+
+disable() {
+	local tbl
+	tbl="$(uci_get tr069.main.ip4table 109)"
+	uci -q delete network."$IFACE" 2>/dev/null || true
+	uci -q delete network."$DEVSEC" 2>/dev/null || true
+	uci -q delete firewall.tr069_wan 2>/dev/null || true
+	uci -q delete firewall.tr069_connreq 2>/dev/null || true
+	uci -q delete firewall.tr069_igmp 2>/dev/null || true
+	uci commit network 2>/dev/null || true
+	uci commit firewall 2>/dev/null || true
+	cleanup_runtime "$tbl"
+	# restore easycwmp interface to a sane default if it pointed at us
+	local eif
+	eif="$(uci_get easycwmp.@local[0].interface)"
+	case "$eif" in
+		tr069_wan|eth0.46|*.*) uci set easycwmp.@local[0].interface='eth0' 2>/dev/null; uci commit easycwmp 2>/dev/null || true ;;
+	esac
+	log "TR069 channel disabled"
+}
+
+apply() {
+	local enabled vlan vid prio mac tbl metric wan_dev subif fw uid cwmp_port
+	enabled="$(uci_get tr069.main.enabled 0)"
+	[ "$enabled" = "1" ] || { log "TR069 disabled in config"; disable; return 0; }
+
+	vlan="$(uci_get tr069.main.vlan_id 46)"
+	case "$vlan" in ''|*[!0-9]*) vlan=46 ;; esac
+	[ "$vlan" -ge 1 ] && [ "$vlan" -le 4094 ] || { log "bad vlan_id=$vlan"; return 1; }
+	prio="$(uci_get tr069.main.vlan_prio)"
+	mac="$(uci_get tr069.main.macaddr)"
+	tbl="$(uci_get tr069.main.ip4table 109)"
+	case "$tbl" in ''|*[!0-9]*) tbl=109 ;; esac
+	[ "$tbl" -ge 1 ] && [ "$tbl" -le 252 ] || tbl=109
+	metric="$(uci_get tr069.main.metric 109)"
+	wan_dev="$(resolve_wan_dev)"
+	subif="${wan_dev}.${vlan}"
+	fw="$(uci_get tr069.main.firewall 1)"
+
+	# --- 802.1Q device ---
+	uci -q delete network."$DEVSEC" 2>/dev/null || true
+	uci set network."$DEVSEC"='device'
+	uci set network."$DEVSEC".type='8021q'
+	uci set network."$DEVSEC".ifname="$wan_dev"
+	uci set network."$DEVSEC".vid="$vlan"
+	uci set network."$DEVSEC".name="$subif"
+	uci set network."$DEVSEC".rpfilter='0'
+	uci set network."$DEVSEC".ipv6='0'
+	[ -n "$mac" ] && uci set network."$DEVSEC".macaddr="$mac"
+	[ -n "$prio" ] && uci set network."$DEVSEC".pcp="$prio"
+
+	# --- DHCP interface, isolated ---
+	uci -q delete network."$IFACE" 2>/dev/null || true
+	uci set network."$IFACE"='interface'
+	uci set network."$IFACE".proto='dhcp'
+	uci set network."$IFACE".device="$subif"
+	uci set network."$IFACE".ip4table="$tbl"
+	uci set network."$IFACE".defaultroute='0'
+	uci set network."$IFACE".peerdns='0'
+	uci set network."$IFACE".classlessroute='1'
+	uci set network."$IFACE".ipv6='0'
+	uci set network."$IFACE".metric="$metric"
+	# Request DHCP Option 43 so ACS URL can be auto-discovered if the ISP sends it
+	uci add_list network."$IFACE".reqopts='43'
+
+	# --- firewall zone (isolated, no LAN forwarding) ---
+	# input=DROP: silently discard unsolicited inbound packets (no RST/ICMP
+	# reply can leak out via the main WAN). One narrow exception below allows
+	# the ACS Connection Request on the easycwmp listening port only.
+	if [ "$fw" = "1" ]; then
+		uci -q delete firewall.tr069_wan 2>/dev/null || true
+		uci set firewall.tr069_wan='zone'
+		uci set firewall.tr069_wan.name='tr069_wan'
+		uci set firewall.tr069_wan.input='DROP'
+		uci set firewall.tr069_wan.output='ACCEPT'
+		uci set firewall.tr069_wan.forward='REJECT'
+		uci set firewall.tr069_wan.masq='1'
+		uci set firewall.tr069_wan.mtu_fix='1'
+		uci add_list firewall.tr069_wan.network="$IFACE"
+
+		# Connection Request: ACS -> device TCP <easycwmp local port>.
+		# easycwmpd is patched to listen ONLY on the DHCP address of $subif,
+		# so this rule is both necessary and sufficient for inbound ACS triggers.
+		cwmp_port="$(uci_get easycwmp.@local[0].port 58000)"
+		case "$cwmp_port" in ''|*[!0-9]*) cwmp_port=58000 ;; esac
+		uci -q delete firewall.tr069_connreq 2>/dev/null || true
+		uci set firewall.tr069_connreq='rule'
+		uci set firewall.tr069_connreq.name='Allow-TR069-ConnectionRequest'
+		uci set firewall.tr069_connreq.src='tr069_wan'
+		uci set firewall.tr069_connreq.proto='tcp'
+		uci set firewall.tr069_connreq.dest_port="$cwmp_port"
+		uci set firewall.tr069_connreq.target='ACCEPT'
+	else
+		uci -q delete firewall.tr069_connreq 2>/dev/null || true
+	fi
+
+	# point easycwmpd at the VLAN sub-interface (its netlink monitor matches
+	# the interface name from config->local->interface)
+	uci set easycwmp.@local[0].interface="$subif" 2>/dev/null || true
+
+	uci commit network 2>/dev/null || true
+	uci commit firewall 2>/dev/null || true
+	uci commit easycwmp 2>/dev/null || true
+
+	# leak-proof guard route: table never falls through to main when lease is down
+	ip -4 route replace unreachable default metric 65535 table "$tbl" 2>/dev/null || true
+
+	# process-level lock: every packet from the CWMP UID goes to the private
+	# table. Installed immediately (not only on DHCP lease) so it survives
+	# lease changes. Uses uidrange (kernel FIB_RULES), no netfilter dependency.
+	uid="$(uci_get tr069.main.cwmp_uid 3000)"
+	case "$uid" in ''|*[!0-9]*) uid=3000 ;; esac
+	ip -4 rule del uidrange "${uid}-${uid}" table "$tbl" 2>/dev/null || true
+	ip -4 rule add uidrange "${uid}-${uid}" lookup "$tbl" pref 1000 2>/dev/null || true
+
+	# rp_filter=0 so replies to ACS on the secondary interface are not dropped
+	for d in default "$subif" "$wan_dev"; do
+		[ -w "/proc/sys/net/ipv4/conf/$d/rp_filter" ] && \
+			echo 0 > "/proc/sys/net/ipv4/conf/$d/rp_filter" 2>/dev/null || true
+	done
+
+	/etc/init.d/network reload >/dev/null 2>&1 || true
+	# restart easycwmpd so procd re-launches it under the dedicated UID
+	/etc/init.d/easycwmpd restart >/dev/null 2>&1 || true
+	# refresh cached live vendor parameter values as root
+	[ -x /usr/sbin/zte-vendor-collect ] && /usr/sbin/zte-vendor-collect >/dev/null 2>&1 || true
+	log "TR069 channel applied: dev=$subif vlan=$vlan table=$tbl uid=$uid PROCESS-ISOLATED"
+}
+
+json_escape() {
+	local s="${1:-}"
+	s="$(printf '%s' "$s" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/ /g' -e 's/\r/ /g')"
+	printf '%s' "$s"
+}
+
+# Convert a hex string (DHCP Option 43 raw value from udhcpc) to printable ASCII.
+hex_ascii() {
+	local h="${1:-}" out="" pair dec
+	while [ -n "$h" ]; do
+		pair="${h%${h#??}}"
+		[ "${#pair}" -eq 2 ] || break
+		case "$pair" in *[!0-9a-fA-F]*) break ;; esac
+		h="${h#??}"
+		dec=$((0x$pair))
+		if [ "$dec" -ge 32 ] && [ "$dec" -le 126 ]; then
+			out="${out}$(printf "\\$(printf '%03o' "$dec")")"
+		else
+			out="${out} "
+		fi
+	done
+	printf '%s' "$out"
+}
+
+# Read-only discovery of configuration available on ZWRT (PON factory identity,
+# OLT-delivered VLANs, DHCP lease/Option 43, current ACS settings) for the LuCI
+# "detect & adopt" panel. Never modifies the system.
+probe() {
+	local pon_dev factory_mac cur_vlan cur_mac cur_domain cur_url cur_user cur_port
+	local periodic iptv_vlan dp v seen="" vlans="" lease_file
+	local ip gw dns dev opt43 opt43_text acs_opt43 suggest_vlan suggest_acs
+	local capture_file acs_downlink="" line auto_apply acs_suggest_port="" pline pport
+	local vendor_catalog="" vendor_cfg="" vsec vpath vtype vvalue vsend vrecv vmode vsrc vlive vips cache_file=""
+
+	pon_dev="$(resolve_wan_dev)"
+	factory_mac="$(cat "/sys/class/net/$pon_dev/address" 2>/dev/null || true)"
+	cur_vlan="$(uci_get tr069.main.vlan_id 46)"
+	cur_mac="$(uci_get tr069.main.macaddr)"
+	cur_domain="$(uci_get tr069.main.acs_domain)"
+	cur_url="$(uci_get easycwmp.@acs[0].url)"
+	cur_user="$(uci_get easycwmp.@acs[0].username)"
+	cur_port="$(uci_get easycwmp.@local[0].port 58000)"
+	case "$cur_port" in ''|*[!0-9]*) cur_port=58000 ;; esac
+	periodic="$(uci_get easycwmp.@acs[0].periodic_enable)"
+	auto_apply="$(uci_get tr069.main.auto_apply 0)"
+	cur_isp="$(uci_get tr069.main.isp_code)"
+	iptv_vlan="$(uci_get zte_iptv.main.vlan_id)"
+
+	if [ -x /usr/sbin/zte-ponctl ]; then
+		dp="$(/usr/sbin/zte-ponctl datapath 2>/dev/null || true)"
+		for key in ani_vid vlan_id; do
+			for v in $(printf '%s' "$dp" | grep -o "\"$key\":[0-9]*" | cut -d: -f2); do
+				[ "$v" -gt 0 ] 2>/dev/null || continue
+				case " $seen " in *" $v "*) continue ;; esac
+				seen="${seen} $v"
+				vlans="${vlans:+${vlans},}${v}"
+			done
+		done
+	fi
+
+	lease_file="/var/run/zte-tr069/lease.env"
+	ip=""; gw=""; dns=""; dev=""; opt43=""
+	if [ -f "$lease_file" ]; then
+		while IFS='=' read -r k v; do
+			case "$k" in
+				ip) ip="$v" ;;
+				gateway) gw="$v" ;;
+				dns) dns="$v" ;;
+				device) dev="$v" ;;
+				opt43) opt43="$v" ;;
+			esac
+		done < "$lease_file"
+	fi
+
+	opt43_text=""
+	acs_opt43=""
+	if [ -n "$opt43" ]; then
+		case "$opt43" in
+			*[!0-9a-fA-F]*) opt43_text="$opt43" ;;
+			*) opt43_text="$(hex_ascii "$opt43")" ;;
+		esac
+		acs_opt43="$(printf '%s' "$opt43_text" | grep -oE 'https?://[^[:space:],;<>"]+' | head -1 || true)"
+	fi
+
+	# Never overwrite the user's VLAN choice; OLT VLANs are offered for selection.
+	suggest_vlan="$cur_vlan"
+	suggest_acs="$cur_domain"
+	if [ -z "$suggest_acs" ] && [ -n "$cur_url" ]; then
+		suggest_acs="$(printf '%s' "$cur_url" | sed -e 's#^[a-zA-Z]*://##' -e 's#^[^@]*@##' -e 's#[:/].*##')"
+	fi
+
+	# ACS-downlinked commands captured by /usr/sbin/easycwmp wrapper (display only).
+	capture_file="/var/run/zte-tr069/acs_commands.jsonl"
+	if [ -f "$capture_file" ]; then
+		while IFS= read -r line; do
+			[ -z "$line" ] && continue
+			case "$line" in \{*\}) ;; *) continue ;; esac
+			acs_downlink="${acs_downlink:+${acs_downlink},}${line}"
+			# Pull the most recent ACS-suggested CR port for display. Handle
+			# both the vendor extension and the port inside a CR URL.
+			pline="$(printf '%s' "$line" | grep -oE '"parameter"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -e 's/.*:"//' -e 's/"$//')"
+			case "$pline" in
+				*X_FH_ConnectionRequestPort|*X_CT-COM_ConnectionRequestPort)
+					pport="$(printf '%s' "$line" | grep -oE '"argument"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -e 's/.*:"//' -e 's/"$//')"
+					case "$pport" in ''|*[!0-9]*) ;; *) [ "$pport" -ge 1 ] && [ "$pport" -le 65535 ] && acs_suggest_port="$pport" ;; esac
+					;;
+				*ConnectionRequestURL)
+					pport="$(printf '%s' "$line" | grep -oE '"argument"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -e 's/.*:"//' -e 's/"$//' | sed -e 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##' -e 's#/.*##' -e 's#^.*@##')"
+					case "$pport" in *:[0-9]*) pport="${pport##*:}" ;; *) pport="" ;; esac
+					case "$pport" in ''|*[!0-9]*) ;; *) [ "$pport" -ge 1 ] && [ "$pport" -le 65535 ] && acs_suggest_port="$pport" ;; esac
+					;;
+			esac
+		done <<EOF
+$(tail -n 40 "$capture_file" 2>/dev/null)
+EOF
+	fi
+
+	printf '{\n'
+	printf '  "ok": true,\n'
+	printf '  "pon_dev": "%s",\n' "$(json_escape "$pon_dev")"
+	printf '  "factory_mac": "%s",\n' "$(json_escape "$factory_mac")"
+	printf '  "olt_vlans": [%s],\n' "$vlans"
+	printf '  "iptv_vlan": "%s",\n' "$(json_escape "$iptv_vlan")"
+	printf '  "current_vlan": "%s",\n' "$(json_escape "$cur_vlan")"
+	printf '  "current_mac": "%s",\n' "$(json_escape "$cur_mac")"
+	printf '  "current_acs_domain": "%s",\n' "$(json_escape "$cur_domain")"
+	printf '  "current_acs_url": "%s",\n' "$(json_escape "$cur_url")"
+	printf '  "current_acs_username": "%s",\n' "$(json_escape "$cur_user")"
+	printf '  "current_cwmp_port": "%s",\n' "$(json_escape "$cur_port")"
+	printf '  "acs_suggest_port": "%s",\n' "$(json_escape "$acs_suggest_port")"
+	printf '  "auto_apply": "%s",\n' "$(json_escape "$auto_apply")"
+	printf '  "current_isp": "%s",\n' "$(json_escape "$cur_isp")"
+	printf '  "periodic_enable": "%s",\n' "$(json_escape "$periodic")"
+	printf '  "lease": {"ip": "%s", "gateway": "%s", "dns": "%s", "device": "%s", "opt43": "%s", "opt43_text": "%s", "acs_url": "%s"},\n' \
+		"$(json_escape "$ip")" "$(json_escape "$gw")" "$(json_escape "$dns")" \
+		"$(json_escape "$dev")" "$(json_escape "$opt43")" "$(json_escape "$opt43_text")" \
+		"$(json_escape "$acs_opt43")"
+	printf '  "acs_downlink": [%s],\n' "$acs_downlink"
+	# Vendor-private parameter catalog (ZTE X_CT-COM_* / FiberHome X_FH_*)
+	vendor_catalog='{"vendors":{},"params":[]}'
+	if [ -f /usr/share/zte-tr069/vendor-params.json ]; then
+		vendor_catalog="$(cat /usr/share/zte-tr069/vendor-params.json 2>/dev/null)"
+	fi
+	case "$vendor_catalog" in \{*\}) ;; *) vendor_catalog='{"vendors":{},"params":[]}' ;; esac
+	printf '  "vendor_catalog": %s,\n' "$vendor_catalog"
+	# Current vendor_param sections (send/recv/value/mode/source) from UCI
+	cache_file="/var/run/zte-tr069/vendor-live.json"
+	for vsec in $(uci -q show tr069 2>/dev/null | sed -n 's/^tr069\.\([A-Za-z0-9_]*\)=vendor_param$/\1/p'); do
+		vpath="$(uci -q get "tr069.$vsec.path" 2>/dev/null)"
+		vtype="$(uci -q get "tr069.$vsec.type" 2>/dev/null)"
+		vvalue="$(uci -q get "tr069.$vsec.value" 2>/dev/null)"
+		vsend="$(uci -q get "tr069.$vsec.send" 2>/dev/null)"
+		vrecv="$(uci -q get "tr069.$vsec.recv" 2>/dev/null)"
+		vmode="$(uci -q get "tr069.$vsec.mode" 2>/dev/null || printf 'manual')"
+		vsrc="$(uci -q get "tr069.$vsec.source" 2>/dev/null)"
+		vips="$(uci -q get "tr069.$vsec.isp" 2>/dev/null || printf 'all')"
+		vlive=""
+		if [ -f "$cache_file" ]; then
+			vlive="$(sed -n 's/.*"'"$vsec"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cache_file" | head -n 1)"
+		fi
+		vendor_cfg="${vendor_cfg:+${vendor_cfg},}{\"section\":\"$(json_escape "$vsec")\",\"path\":\"$(json_escape "$vpath")\",\"type\":\"$(json_escape "$vtype")\",\"value\":\"$(json_escape "$vvalue")\",\"send\":\"$(json_escape "$vsend")\",\"recv\":\"$(json_escape "$vrecv")\",\"mode\":\"$(json_escape "$vmode")\",\"source\":\"$(json_escape "$vsrc")\",\"isp\":\"$(json_escape "$vips")\",\"live_value\":\"$(json_escape "$vlive")\"}"
+	done
+	printf '  "vendor_params": [%s],\n' "$vendor_cfg"
+	# Credential-free ISP/province presets extracted from ZTE stock default XMLs
+	printf '  "presets": '
+	if [ -f /usr/share/zte-tr069/presets.json ]; then
+		cat /usr/share/zte-tr069/presets.json
+	else
+		printf '{"cr_port":"58000","presets":[]}'
+	fi
+	printf ',\n'
+	printf '  "suggest": {"vlan_id": "%s", "macaddr": "%s", "acs_domain": "%s", "acs_url_from_dhcp": "%s"}\n' \
+		"$(json_escape "$suggest_vlan")" "$(json_escape "$cur_mac")" \
+		"$(json_escape "$suggest_acs")" "$(json_escape "$acs_opt43")"
+	printf '}\n'
+}
+
+case "${1:-}" in
+	boot)   apply ;;
+	apply)  apply ;;
+	disable) disable ;;
+	probe)  probe ;;
+	refresh-live)
+		[ -x /usr/sbin/zte-vendor-collect ] && /usr/sbin/zte-vendor-collect >/dev/null 2>&1 || true
+		probe
+		;;
+	*) echo "Usage: $0 {boot|apply|disable|probe|refresh-live}" >&2; exit 1 ;;
+esac
+exit 0

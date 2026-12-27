@@ -1,0 +1,14 @@
+--- a/ext/openwrt/scripts/functions/common/common
++++ b/ext/openwrt/scripts/functions/common/common
+@@ -683,6 +683,11 @@
+ 	
+ 	local val="$arg"
+ 	[ "$inparam" != "$refparam" ] && return $E_INVALID_PARAMETER_NAME
++
++	# ZTE limited-ACS write allowlist (fail closed).
++	command -v zte_acs_set_allowed >/dev/null 2>&1 || exit $E_NON_WRITABLE_PARAMETER
++	zte_acs_set_allowed "$refparam" || exit $E_NON_WRITABLE_PARAMETER
++
+ 	[ "$permission" != "1" -o -z "$setcmd" ] && exit $E_NON_WRITABLE_PARAMETER
+ 	echo "$refparam<delim>$setcmd \"$val\"<delim>$getcmd" >> $set_command_tmp_file
+ 	exit 0

@@ -1,0 +1,34 @@
+--- a/src/xml.c
++++ b/src/xml.c
+@@ -63,6 +63,16 @@
+ 
+ static struct cwmp_namespaces ns;
+ 
++static int xml_handle_zt_policy_denied(mxml_node_t *body_in, mxml_node_t *tree_in, mxml_node_t *tree_out)
++{
++	mxml_node_t *body_out = mxmlFindElement(tree_out, tree_out, "soap_env:Body", NULL, NULL, MXML_DESCEND);
++	if (!body_out)
++		return -1;
++	xml_create_generic_fault_message(body_out, FAULT_9001);
++	log_message(NAME, L_NOTICE, "ACS policy: forbidden RPC rejected\n");
++	return 0;
++}
++
+ const struct rpc_method rpc_methods[] = {
+ 	{ "GetRPCMethods", xml_handle_get_rpc_methods },
+ 	{ "SetParameterValues", xml_handle_set_parameter_values },
+@@ -72,10 +82,10 @@
+ 	{ "SetParameterAttributes", xml_handle_set_parameter_attributes },
+ 	{ "AddObject", xml_handle_AddObject },
+ 	{ "DeleteObject", xml_handle_DeleteObject },
+-	{ "Download", xml_handle_download },
+-	{ "Upload", xml_handle_upload },
+-	{ "Reboot", xml_handle_reboot },
+-	{ "FactoryReset", xml_handle_factory_reset },
++	{ "Download", xml_handle_zt_policy_denied },
++	{ "Upload", xml_handle_zt_policy_denied },
++	{ "Reboot", xml_handle_zt_policy_denied },
++	{ "FactoryReset", xml_handle_zt_policy_denied },
+ 	{ "ScheduleInform", xml_handle_schedule_inform },
+ };
+ 

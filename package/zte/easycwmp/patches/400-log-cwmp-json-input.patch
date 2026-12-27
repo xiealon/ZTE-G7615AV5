@@ -1,0 +1,10 @@
+--- a/ext/openwrt/scripts/easycwmp.sh
++++ b/ext/openwrt/scripts/easycwmp.sh
+@@ -531,6 +531,7 @@
+ 		echo "$EASYCWMP_PROMPT"
+ 		while read CMD; do
+ 			[ -z "$CMD" ] && continue
++			printf '%s\n' "$CMD" >> /var/run/zte-tr069/acs_commands.jsonl 2>/dev/null || true
+ 			json_get_opt "$CMD"
+ 			handle_action
+ 		done

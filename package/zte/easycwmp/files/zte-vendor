@@ -1,0 +1,142 @@
+#!/bin/sh
+# easycwmp TR-098 data-model module: operator-private parameters.
+#
+# Exposes a user-selected subset of ZTE (X_CT-COM_*) / FiberHome (X_FH_*)
+# private parameters so the ACS can read them in Inform / GetParameterValues
+# ("send"), and - when explicitly allowed - write them back with
+# SetParameterValues ("recv").
+#
+# All state lives in /etc/config/tr069 sections of type 'vendor_param':
+#   option path  'InternetGatewayDevice.X_CT-COM_UserInfo.UserName'
+#   option type  'xsd:string'
+#   option value '...'        # manual value / fallback reported to the ACS
+#   option send  '0|1'        # 1 = include in Inform (forcedinform)
+#   option recv  '0|1'        # 1 = writable; ACS writes go through the
+#                             # restricted setuid helper which re-checks recv,
+#                             # mode and isp, and rejects mode=live rows.
+#   option mode  'manual|live'# live = report cached real runtime value for
+#                             # 'source' (zte-vendor-collect -> vendor-live.json)
+#   option source '...'       # whitelisted source key (live only)
+#   option isp   'all|telecom|mobile|unicom'  # operator applicability
+#
+# tr069.main.isp_code selects the active operator: a row whose 'isp' is neither
+# 'all' nor the active code is not registered at all (neither reported nor
+# writable), even if its send/recv flags are set. Empty isp_code = no filter.
+#
+# This file is sourced by easycwmp.sh from /usr/share/easycwmp/functions/.
+
+# Object prefixes needed for GetParameterNames traversal of the vendor trees.
+# Duplicate prefixes are harmless (prefix_list is a space-separated string).
+VENDOR_PREFIXES=" \
+ $DMROOT.X_CT-COM_UserInfo. \
+ $DMROOT.X_CT-COM_DNSSpeedLimit. \
+ $DMROOT.X_FH_PON_MANAGE. \
+ $DMROOT.X_FH_PON_MANAGE.reginfo. \
+ $DMROOT.X_FH_PERIPHERAL_CONF. \
+ $DMROOT.X_CMCC_UserInfo. \
+ $DMROOT.X_CU_UserInfo. \
+ $DMROOT.DeviceInfo.X_CT-COM_TeleComAccount. \
+ $DMROOT.DeviceInfo.X_CT-COM_RegStatistics. \
+ $DMROOT.DeviceInfo.X_FH_MODULE_LOG. \
+ $DMROOT.DeviceInfo.X_FH_MODULE_LOG.X_FH_LOG_MANAGE. \
+ $DMROOT.DeviceInfo.X_FH_MODULE_LOG.X_FH_LOG_MANAGE.tr069. \
+ $DMROOT.DeviceInfo.X_FH_MODULE_LOG.X_FH_LOG_MANAGE.cfgmgr. \
+ $DMROOT.WANDevice.1.X_CT-COM_EponInterfaceConfig. \
+ $DMROOT.WANDevice.1.X_CT-COM_GponInterfaceConfig. \
+ $DMROOT.LANDevice.1.X_CT-COM_PONInterfaceConfig. \
+"
+prefix_list="$prefix_list $VENDOR_PREFIXES"
+entry_execute_method_list="$entry_execute_method_list entry_execute_method_root_vendor"
+entry_execute_method_list_forcedinform="$entry_execute_method_list_forcedinform entry_execute_method_root_vendor"
+
+# setcmd target: forwards the write to the restricted setuid helper with the
+# UCI section name (never a free-form UCI path). The value is appended by
+# easycwmp.sh as the second argument when eval'ing the set command.
+zte_vendor_set() {
+	local sec="$1" val="$2" path
+	path="$(uci -q get "tr069.$sec.path" 2>/dev/null)"
+	[ -n "$path" ] || return 4
+	/usr/sbin/zte-tr069-apply --vendor "$path" "$val"
+}
+
+zte_vendor_register_one() {
+	local cfg="$1" isp_code="$2" path type send recv isp perm setcmd forced
+	# Section name is interpolated into getcmd/setcmd; allow only UCI-safe names.
+	case "$cfg" in
+		*[!A-Za-z0-9_]*) return 0 ;;
+		'') return 0 ;;
+	esac
+	path="$($UCI_GET "tr069.$cfg.path" 2>/dev/null)"
+	type="$($UCI_GET "tr069.$cfg.type" 2>/dev/null)"
+	send="$($UCI_GET "tr069.$cfg.send" 2>/dev/null)"
+	recv="$($UCI_GET "tr069.$cfg.recv" 2>/dev/null)"
+	isp="$($UCI_GET "tr069.$cfg.isp" 2>/dev/null)"
+	[ -n "$path" ] || return 0
+	case "$path" in "$DMROOT."*) ;; *) return 0 ;; esac
+	# Operator isolation: missing 'isp' is treated as 'all' (legacy rows).
+	if [ -n "$isp_code" ] && [ -n "$isp" ] && \
+	   [ "$isp" != "all" ] && [ "$isp" != "$isp_code" ]; then
+		return 0
+	fi
+	[ -n "$type" ] || type="xsd:string"
+
+	perm="0"
+	setcmd=""
+	if [ "$recv" = "1" ]; then
+		perm="1"
+		setcmd="zte_vendor_set $cfg"
+	fi
+	forced=""
+	[ "$send" = "1" ] && forced="1"
+	# Value resolver reads the root-collected live cache for mode=live rows,
+	# falling back to the manual 'value' option. See zte-vendor-get.
+	common_execute_method_param "$path" "$perm" "/usr/sbin/zte-vendor-get $cfg" "$setcmd" "$type" "$forced"
+}
+
+entry_execute_method_root_vendor() {
+	local arg="$1" p cfg isp_code
+	case "$arg" in
+		""|"$DMROOT."|"$DMROOT."*) ;;
+		*) return $E_INVALID_PARAMETER_NAME ;;
+	esac
+	# Object nodes for tree traversal (get_name / get_value on a parent).
+	for p in $VENDOR_PREFIXES; do
+		common_execute_method_obj "$p" "0"
+	done
+	# Leaf parameters from UCI configuration, filtered by active operator.
+	isp_code="$($UCI_GET tr069.main.isp_code 2>/dev/null)"
+	for cfg in $($UCI_SHOW tr069 2>/dev/null | sed -n 's/^tr069\.\([A-Za-z0-9_]*\)=vendor_param$/\1/p'); do
+		zte_vendor_register_one "$cfg" "$isp_code"
+	done
+	return 0
+}
+
+
+# ---------------------------------------------------------------------------
+# ZTE limited-ACS write policy (fail closed).
+# The stock TR-098 data model has writable WLAN, IPPing, ManagementServer and
+# DeviceInfo.ProvisioningCode leaves. Only WAN / IPTV / voice paths and
+# explicitly opted-in vendor_param rows (recv=1) may be written.
+# ---------------------------------------------------------------------------
+zte_acs_set_allowed() {
+	local arg="$1" sec path recv
+	case "$arg" in
+		InternetGatewayDevice.WANDevice.1.WANConnectionDevice.*|\
+		InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.*|\
+		InternetGatewayDevice.Services.VoiceService.*)
+			return 0
+			;;
+		*IPTV*|*Iptv*|*iptv*|*IGMP*|*Igmp*|*igmp*|*VoIP*|*voip*|*Voip*|*VoiceService*)
+			return 0
+			;;
+	esac
+	# Operator-opt-in vendor parameters (LuCI "接收" checkbox): allow only the
+	# exact path whose vendor_param row is explicitly marked recv=1.
+	for sec in $(uci -q show tr069 2>/dev/null | sed -n 's/^tr069\.\([A-Za-z0-9_]*\)=vendor_param$/\1/p'); do
+		path="$(uci -q get "tr069.$sec.path" 2>/dev/null)"
+		[ "$path" = "$arg" ] || continue
+		recv="$(uci -q get "tr069.$sec.recv" 2>/dev/null)"
+		[ "$recv" = "1" ] && return 0
+	done
+	return 1
+}
