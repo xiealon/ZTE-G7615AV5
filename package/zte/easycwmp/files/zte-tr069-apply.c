@@ -208,6 +208,22 @@ done:
 	return uci_write("tr069", section, "value", value);
 }
 
+static int wan_write(const char *field, const char *value)
+{
+	if (!field || !value || !value_ok(value))
+		return -1;
+	if (strcmp(field, "username") && strcmp(field, "password") && strcmp(field, "auto"))
+		return -1;
+	if (!strcmp(field, "auto") && strcmp(value, "0") && strcmp(value, "1"))
+		return -1;
+	if (uci_write("network", "wan", field, value) != 0)
+		return -1;
+	/* UID 3000 cannot invoke init scripts itself; as euid root reload the WAN
+	   connection so the new PPPoE credentials actually take effect. */
+	system("/sbin/ifdown wan >/dev/null 2>&1; /sbin/ifup wan >/dev/null 2>&1");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const struct whitelist_entry *e;
@@ -217,6 +233,12 @@ int main(int argc, char **argv)
 	   harmless to everyone else because of this check. */
 	if (getuid() != CWMP_UID)
 		return 1;
+
+	if (argc >= 2 && !strcmp(argv[1], "--wan")) {
+		if (argc != 4)
+			return 3;
+		return wan_write(argv[2], argv[3]) == 0 ? 0 : 4;
+	}
 
 	if (argc >= 2 && !strcmp(argv[1], "--vendor")) {
 		vendor_mode = 1;
