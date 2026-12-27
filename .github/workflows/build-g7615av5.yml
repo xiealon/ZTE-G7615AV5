@@ -26,9 +26,19 @@ on:
         required: false
         default: true
         type: boolean
+      release_tag:
+        description: 'Optional GitHub Release tag to create/update (empty = do not touch Releases)'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: 'When release_tag is set, mark the Release as a pre-release'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-g7615av5-${{ github.ref }}
@@ -105,3 +115,32 @@ jobs:
             build-sha256.txt
           if-no-files-found: error
           retention-days: 14
+      - name: Upload to GitHub Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CONFIG_NAME: ${{ inputs.config }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            bin/targets/zte/zx279133/*squashfs-sysupgrade.bin
+            bin/targets/zte/zx279133/*initramfs.itb
+            bin/targets/zte/zx279133/*.manifest
+            bin/targets/zte/zx279133/sha256sums
+            bin/targets/zte/zx279133/version.buildinfo
+            bin/targets/zte/zx279133/config.buildinfo
+            build-sha256.txt
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG exists; uploading/replacing assets"
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+          else
+            EXTRA=(--prerelease)
+            if [ "$PRERELEASE" != "true" ]; then EXTRA=(); fi
+            NOTES="Automated G7615AV5 firmware build from $(git rev-parse HEAD) using configs/${CONFIG_NAME}.config."
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" --target "$(git rev-parse HEAD)" --title "G7615AV5 TR069 $RELEASE_TAG" --notes "$NOTES" "${EXTRA[@]}"
+          fi
+          gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease,assets --jq '{url:.url,isDraft:.isDraft,isPrerelease:.isPrerelease,assets:[.assets[].name]}'
