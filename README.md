@@ -11,6 +11,10 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 > **实测提示（G7615AV5）**：经过实测，挂在**中兴路由**下使用其 Mesh 能力，无法发挥 FTTR 的最大优势；建议使用**上级 PON 网络**连接后，直接通过 **FTTR 方式组网**使用。
 
+## TR-069/RMS 与 honk 内核支持
+
+- **TR-069/CWMP（RMS）客户端**：本固件集成 easycwmp 与 ZTE TR-069 专用管理通道，源码拆分为独立仓库 [xiealon/TR069-ZTEG7615AV5](https://github.com/xiealon/TR069-ZTEG7615AV5)（包仓库，非固件构建仓库）。
+- **honk 内核支持**：`configs/zte_zx279133_g7615av5.config` 启用 `CONFIG_KERNEL_DEBUG_INFO_BTF`、`CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES`、`CONFIG_KERNEL_MODULE_ALLOW_BTF_MISMATCH`、`CONFIG_DWARVES` 等 BTF/DWARF 选项（`CONFIG_KERNEL_DEBUG_INFO_REDUCED` 保持未设置），为 [honk](https://github.com/daeuniverse/honk)（eBPF/CO-RE 透明代理）提供内核 BTF 支持。honk 软件本体未预装在本固件中。
 ## 支持机型与固件
 
 | 机型 | 固件 | 用途 | 机型仓库（刷机工具、教程） | 最新 Release |
