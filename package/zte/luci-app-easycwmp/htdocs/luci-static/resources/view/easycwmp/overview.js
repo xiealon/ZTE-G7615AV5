@@ -96,6 +96,15 @@ return view.extend({
 		o.value('3', _('3 - 信息'));
 		o.value('4', _('4 - 调试'));
 
+
+		o = s.option(form.ListValue, 'cwmp_version', _('CWMP 协议版本'),
+			_('SOAP 命名空间版本。湖南移动 RMS 只接受 1.0；换运营商若 ACS 只认 1.1/1.2 可在此切换。'));
+		o.value('1.0', '1.0');
+		o.value('1.1', '1.1');
+		o.value('1.2', '1.2');
+		o.default = '1.0';
+		o.rmempty = true;
+
 		/* ---------- ACS 服务器 ---------- */
 		s = m.section(form.TypedSection, 'acs', _('ACS 服务器'));
 		s.anonymous = true;

@@ -1,0 +1,70 @@
+--- a/src/config.h
++++ b/src/config.h
+@@ -57,6 +57,7 @@
+ 	char *ubus_socket;
+ 	int logging_level;
+ 	int cr_auth_type;
++	char *cwmp_version;
+ };
+ 
+ struct core_config {
+--- a/src/config.c
++++ b/src/config.c
+@@ -111,6 +111,14 @@
+ 						(config->local->cr_auth_type == AUTH_BASIC) ? "Basic" : "Digest");
+ 					continue;
+ 				}
++
++
++				if (!strcmp((uci_to_option(e1))->e.name, "cwmp_version")) {
++					FREE(config->local->cwmp_version);
++					config->local->cwmp_version = strdup(uci_to_option(e1)->v.string);
++					log_message(NAME, L_DEBUG, "easycwmp.@local[0].cwmp_version=%s\n", config->local->cwmp_version);
++					continue;
++				}
+ 			}
+ 
+ 			if (!config->local->interface) {
+--- a/src/http.c
++++ b/src/http.c
+@@ -131,10 +131,40 @@
+ 	return size * rxed;
+ }
+ 
++/* Apply the configured CWMP SOAP namespace version in-place.
++ * easycwmp templates use urn:dslforum-org:cwmp-1-0 (we patch the default),
++ * all three versions have equal length so the trailing digit can be replaced
++ * without reallocating the message. */
++static void cwmp_apply_namespace_version(char *msg)
++{
++	char *p;
++	const char *ver = config->local ? config->local->cwmp_version : NULL;
++	const char from[] = "urn:dslforum-org:cwmp-1-0";
++	char digit = '0';
++
++	if (!msg || !ver)
++		return;
++	if (strcmp(ver, "1.2") == 0)
++		digit = '2';
++	else if (strcmp(ver, "1.1") == 0)
++		digit = '1';
++	else if (strcmp(ver, "1.0") != 0)
++		return;
++	if (digit == '0')
++		return;
++	while ((p = strstr(msg, from))) {
++		p[strlen(from) - 1] = digit;
++		p += strlen(from);
++	}
++}
++
+ int8_t
+ http_send_message(char *msg_out, char **msg_in)
+ {
+ 	CURLcode res;
++
++	if (msg_out)
++		cwmp_apply_namespace_version(msg_out);
+ 	char error_buf[CURL_ERROR_SIZE] = "";
+ 
+ 	curl_easy_setopt(curl, CURLOPT_POSTFIELDS, msg_out);
