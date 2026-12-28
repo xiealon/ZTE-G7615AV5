@@ -1,12 +1,12 @@
-name: Build G7615AV5 firmware
+name: Build ZTE firmware configs
 
-# Fork-specific builder for xiealon/ZTE-G7615AV5.
-# Manual only: does not run on push, and does not publish releases.
-# The upstream "Build firmware packages" workflow relies on external ZWRT-* device
-# repositories that this fork does not have; this workflow builds directly from
-# configs/zte_zx279133_g7615av5.config and uploads the result as an artifact.
+# Fork-specific, manual-only multi-config builder for xiealon/ZTE-G7615AV5.
+# A matrix job is created for each selected configs/<name>.config. Adding a
+# device normally means adding a validated config file; the upstream "Build
+# firmware packages" workflow still needs external ZWRT-* device repositories
+# that this fork does not have.
 
-run-name: Build G7615AV5 firmware (${{ inputs.config }} @ ${{ inputs.ref }})
+run-name: Build ZTE firmware (${{ inputs.config }} @ ${{ inputs.ref }})
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ on:
         default: main
         type: string
       config:
-        description: 'Config name under configs/ (without the .config suffix)'
+        description: 'Config name(s) under configs/ (without .config): one name, comma/space-separated list, or all'
         required: true
         default: zte_zx279133_g7615av5
         type: string
@@ -41,7 +41,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-g7615av5-${{ github.ref }}
+  group: build-zte-configs-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -52,10 +52,34 @@ env:
   FORCE_UNSAFE_CONFIGURE: '1'
 
 jobs:
+  prepare:
+    name: Plan config matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+      configs: ${{ steps.list.outputs.configs }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Resolve selected configs
+        id: list
+        env:
+          CONFIG: ${{ inputs.config }}
+        run: python3 .github/firmware/config-matrix.py >> "$GITHUB_OUTPUT"
+
   build:
-    name: Build G7615AV5
+    name: Build ${{ matrix.config }}
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -77,9 +101,9 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Load G7615AV5 config
+      - name: Load config
         env:
-          CONFIG_NAME: ${{ inputs.config }}
+          CONFIG_NAME: ${{ matrix.config }}
         run: |
           cfg="configs/${CONFIG_NAME}.config"
           test -f "$cfg" || { echo "config not found: $cfg"; exit 1; }
@@ -100,11 +124,31 @@ jobs:
           sha256sum bin/targets/zte/zx279133/*squashfs-sysupgrade.bin | tee build-sha256.txt
           cat bin/targets/zte/zx279133/version.buildinfo
 
+      - name: Stage release assets
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          CONFIG_NAME: ${{ matrix.config }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          for f in \
+            bin/targets/zte/zx279133/*squashfs-sysupgrade.bin \
+            bin/targets/zte/zx279133/*initramfs.itb \
+            bin/targets/zte/zx279133/*.manifest \
+            bin/targets/zte/zx279133/sha256sums \
+            bin/targets/zte/zx279133/version.buildinfo \
+            bin/targets/zte/zx279133/config.buildinfo \
+            build-sha256.txt; do
+            [ -e "$f" ] || continue
+            cp "$f" "release-assets/${CONFIG_NAME}-$(basename "$f")"
+          done
+          ls -lh release-assets
+
       - name: Upload firmware artifacts
-        if: ${{ inputs.upload_artifact }}
+        if: ${{ inputs.upload_artifact || inputs.release_tag != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: G7615AV5-${{ github.run_number }}
+          name: firmware-${{ github.run_number }}-${{ matrix.config }}
           path: |
             bin/targets/zte/zx279133/*squashfs-sysupgrade.bin
             bin/targets/zte/zx279133/*initramfs.itb
@@ -113,34 +157,61 @@ jobs:
             bin/targets/zte/zx279133/version.buildinfo
             bin/targets/zte/zx279133/config.buildinfo
             build-sha256.txt
+            release-assets/
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    name: Publish release
+    needs: [prepare, build]
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && inputs.release_tag != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+          path: source
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-${{ github.run_number }}-*
+          path: download
+
+      - name: Collect release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          shopt -s globstar nullglob
+          files=(download/**/release-assets/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No release assets were produced by the matrix builds"
+            exit 1
+          fi
+          cp "${files[@]}" release-assets/
+          ls -lh release-assets
+
       - name: Upload to GitHub Release
-        if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CONFIG_NAME: ${{ inputs.config }}
+          CONFIGS: ${{ needs.prepare.outputs.configs }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
-          ASSETS=(
-            bin/targets/zte/zx279133/*squashfs-sysupgrade.bin
-            bin/targets/zte/zx279133/*initramfs.itb
-            bin/targets/zte/zx279133/*.manifest
-            bin/targets/zte/zx279133/sha256sums
-            bin/targets/zte/zx279133/version.buildinfo
-            bin/targets/zte/zx279133/config.buildinfo
-            build-sha256.txt
-          )
+          COMMIT=$(git -C source rev-parse HEAD)
+          ASSETS=(release-assets/*)
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG exists; uploading/replacing assets"
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
           else
             EXTRA=(--prerelease)
             if [ "$PRERELEASE" != "true" ]; then EXTRA=(); fi
-            NOTES="Automated G7615AV5 firmware build from $(git rev-parse HEAD) using configs/${CONFIG_NAME}.config."
-            gh release create "$RELEASE_TAG" "${ASSETS[@]}" --target "$(git rev-parse HEAD)" --title "G7615AV5 TR069 $RELEASE_TAG" --notes "$NOTES" "${EXTRA[@]}"
+            NOTES="Automated firmware build from ${COMMIT} using configs: ${CONFIGS//,/, }."
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" --target "$COMMIT" --title "ZTE firmware $RELEASE_TAG" --notes "$NOTES" "${EXTRA[@]}"
           fi
           gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease,assets --jq '{url:.url,isDraft:.isDraft,isPrerelease:.isPrerelease,assets:[.assets[].name]}'

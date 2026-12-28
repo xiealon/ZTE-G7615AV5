@@ -15,7 +15,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 - **TR-069/CWMP（RMS）客户端**：本固件集成 easycwmp 与 ZTE TR-069 专用管理通道，源码拆分为独立仓库 [xiealon/TR069-ZTEG7615AV5](https://github.com/xiealon/TR069-ZTEG7615AV5)（包仓库，非固件构建仓库）。
 - **honk 内核支持**：`configs/zte_zx279133_g7615av5.config` 启用 `CONFIG_KERNEL_DEBUG_INFO_BTF`、`CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES`、`CONFIG_KERNEL_MODULE_ALLOW_BTF_MISMATCH`、`CONFIG_DWARVES` 等 BTF/DWARF 选项（`CONFIG_KERNEL_DEBUG_INFO_REDUCED` 保持未设置），为 [honk](https://github.com/daeuniverse/honk)（eBPF/CO-RE 透明代理）提供内核 BTF 支持。honk 软件本体未预装在本固件中。
-- **GitHub Actions 固件构建**：手动运行 `Build G7615AV5 firmware`（`.github/workflows/build-g7615av5.yml`）会使用 `configs/zte_zx279133_g7615av5.config` 编译并上传 artifact；可选填写 `release_tag` 创建/更新 GitHub Release（默认 `prerelease`，不抢占 Latest）。上游的多设备 `Build firmware packages` 需要外部 `ZWRT-*` 设备仓库，本 fork 未配置。
+- **GitHub Actions 固件构建（多配置矩阵）**：手动运行 `Build ZTE firmware configs`（`.github/workflows/build-g7615av5.yml`）。`config` 输入可填：一个 config 名（不含 `.config`）、逗号/空格分隔的多个名字、或 `all`（编 `configs/*.config` 中全部）。每个配置是独立 matrix job，互不阻塞；artifact 名为 `firmware-<run_number>-<config>`。填写 `release_tag` 时，矩阵构建结束后统一创建/更新 GitHub Release（默认 prerelease，不抢占 Latest；资产名带 `<config>-` 前缀）。**当前 `configs/` 只有 `zte_zx279133_g7615av5.config`**；要用 `all` 编多设备，先为每台设备添加经过 `make defconfig` 验证的 config。上游的多设备 `Build firmware packages` 需要外部 `ZWRT-*` 设备仓库，本 fork 未配置。
 
 ## 支持机型与固件
 
