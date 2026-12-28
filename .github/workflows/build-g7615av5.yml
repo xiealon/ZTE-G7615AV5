@@ -120,8 +120,18 @@ jobs:
 
       - name: Show build outputs and hashes
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           ls -lh bin/targets/zte/zx279133/
-          sha256sum bin/targets/zte/zx279133/*squashfs-sysupgrade.bin | tee build-sha256.txt
+          images=(
+            bin/targets/zte/zx279133/*squashfs-sysupgrade.bin
+            bin/targets/zte/zx279133/*initramfs.itb
+          )
+          if [ "${#images[@]}" -eq 0 ]; then
+            echo "::error::No flash or RAM image was produced"
+            exit 1
+          fi
+          sha256sum "${images[@]}" | tee build-sha256.txt
           cat bin/targets/zte/zx279133/version.buildinfo
 
       - name: Stage release assets
